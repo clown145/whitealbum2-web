@@ -111,11 +111,11 @@ function requireBrowser() {
     if (!navigator.storage?.getDirectory) throw new Error('此浏览器未提供游戏存档需要的 OPFS。');
 }
 
-async function loadManifest(value) {
+async function loadManifest(value, signal) {
     const url = new URL(value, document.baseURI);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
         throw new Error('请使用 HTTP 或 HTTPS 的资源清单地址。');
-    const response = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+    const response = await fetch(url, { credentials: 'omit', cache: 'no-store', signal });
     if (!response.ok) throw new Error('清单请求失败 (HTTP ' + response.status + ')');
     const manifest = normalizeManifest(await response.json(), response.url);
     if (!manifest.files.length) throw new Error('清单中没有资源包。');
@@ -127,6 +127,29 @@ async function loadRuntime() {
         return (await import('./wa2-game.mjs')).default;
     } catch (error) {
         throw new Error('无法加载共享 AOT 游戏构建 wa2-game.mjs。' + error.message);
+    }
+}
+
+async function prepareRuntime(audio) {
+    const controller = new AbortController();
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error('资源清单或游戏运行环境准备超时。请检查网络后重试。'));
+        }, 45000);
+    });
+    try {
+        // resume() runs in the original button gesture, before any await.
+        return await Promise.race([timeout, Promise.all([
+            loadManifest(manifestUrl, controller.signal), loadRuntime(), createWorkletOutput(audio), audio.resume(),
+            navigator.storage.getDirectory().catch(() => {
+                throw new Error('无法打开游戏存档空间。请在普通标签页中打开，并检查站点存储权限和设备剩余空间。');
+            })
+        ])]);
+    } finally {
+        clearTimeout(timer);
+        controller.abort();
     }
 }
 
@@ -184,12 +207,7 @@ launcher.addEventListener('submit', async event => {
         audio = new Audio();
         byId('start-label').textContent = '正在准备…';
         status('正在读取资源清单和游戏加载器…');
-        const [manifest, createGame, output] = await Promise.all([
-            loadManifest(manifestUrl), loadRuntime(), createWorkletOutput(audio), audio.resume(),
-            navigator.storage.getDirectory().catch(() => {
-                throw new Error('无法打开游戏存档空间。请在普通标签页中打开，并检查站点存储权限和设备剩余空间。');
-            })
-        ]);
+        const [manifest, createGame, output] = await prepareRuntime(audio);
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
         status('正在准备开场资源…');
@@ -245,3 +263,7 @@ launcher.addEventListener('submit', async event => {
         finish(error.message || String(error));
     }
 });
+
+// A fast tap must not submit the plain HTML form while its modules are loading.
+byId('start-label').textContent = '开始游戏';
+byId('start-game').disabled = false;

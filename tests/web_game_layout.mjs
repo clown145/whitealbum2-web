@@ -206,7 +206,29 @@ try {
     assert.deepEqual(external,[]);
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
     await Promise.all([production.waitForNavigation(),production.evaluate(() => window.fixture.onExit(0))]);
-    assert.equal(await production.locator('#start-label').textContent(),'开始游戏');
+    await production.getByRole('button', {name:'开始游戏'}).waitFor();
+    const boot = await pageFor({viewport:{width:390, height:844}, hasTouch:true, isMobile:true});
+    let failModule;
+    const delayedModule = new Promise(resolve => { failModule = resolve; });
+    await boot.route('**/game.mjs', async route => { await delayedModule; await route.abort(); });
+    await boot.goto(url, {waitUntil:'commit'});
+    try {
+        await boot.locator('#start-game').waitFor();
+        assert(await boot.locator('#start-game').isDisabled());
+    } finally { failModule(); }
+    await boot.getByRole('button', {name:'重新加载'}).waitFor();
+    await boot.unroute('**/game.mjs');
+    await Promise.all([boot.waitForNavigation(), boot.locator('#start-game').tap()]);
+    await boot.getByRole('button', {name:'开始游戏'}).waitFor();
+    await boot.evaluate(() => {
+        const original = window.setTimeout.bind(window);
+        window.setTimeout = (fn, delay, ...args) => original(fn, delay === 45000 ? 120 : delay, ...args);
+        AudioContext.prototype.resume = () => new Promise(() => {});
+    });
+    await boot.locator('#start-game').tap();
+    await boot.getByRole('button', {name:'重试启动'}).waitFor();
+    assert((await boot.locator('#launch-notice').textContent()).includes('准备超时'));
+    assert(!(await boot.evaluate(() => !!window.fixture)));
     console.log('Passed launcher, same-origin manifest, retry, saved settings and OPFS exit, game menus, mobile rotation, safe areas, touch mapping and keyboard-sized dialogs.');
 } finally {
     await browser?.close();

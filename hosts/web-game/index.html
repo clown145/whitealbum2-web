@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f4f1eb">
   <title>WHITE ALBUM2 本篇</title>
   <link rel="stylesheet" href="./game.css">
-  <script type="module" src="./game.mjs"></script>
+  <link rel="modulepreload" href="./game.mjs">
 </head>
 <body>
   <main>
@@ -29,7 +29,7 @@
             <div class="album-copy">
               <p class="edition">本篇<span aria-hidden="true"> / </span>视觉小说</p>
               <h1 id="game-title" lang="en" aria-label="WHITE ALBUM2"><span>WHITE</span> <span>ALBUM<i>2</i></span></h1>
-              <button type="submit" id="start-game"><span class="play-symbol" aria-hidden="true"></span><span id="start-label">开始游戏</span><span class="button-arrow" aria-hidden="true">→</span></button>
+              <button type="submit" id="start-game" disabled><span class="play-symbol" aria-hidden="true"></span><span id="start-label">正在加载…</span><span class="button-arrow" aria-hidden="true">→</span></button>
               <p id="launch-notice" role="status"></p>
               <div id="startup-progress" hidden>
                 <progress id="startup-meter" aria-label="准备开场资源"></progress>
@@ -62,5 +62,17 @@
       <p id="status" role="status"></p>
     </section>
   </main>
+  <script type="module">
+    try {
+      await import('./game.mjs');
+    } catch {
+      const button = document.getElementById('start-game');
+      document.getElementById('launch-notice').textContent = '启动器加载失败，请检查网络后重试。';
+      document.getElementById('start-label').textContent = '重新加载';
+      button.type = 'button';
+      button.disabled = false;
+      button.onclick = () => location.reload();
+    }
+  </script>
 </body>
 </html>
