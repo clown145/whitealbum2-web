@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string_view>
 struct SDL_Window;
 namespace wr {class Process;}
 namespace wa2::subtitles {class Playback;}
@@ -35,6 +36,7 @@ public:
     virtual std::array<int,4> content_bounds(int width,int height,
                                             std::uint32_t source_width,std::uint32_t source_height) const;
     virtual void frame_submitted()=0;
+    virtual void movie_frame_submitted(std::string_view, std::int64_t, int, int){frame_submitted();}
 };
 using PresentationAcceleration=std::function<bool()>;
 std::shared_ptr<MoviePresenter> install(wr::Process&,std::shared_ptr<SurfaceHost>,std::shared_ptr<subtitles::Playback> subtitles={},PresentationAcceleration={});

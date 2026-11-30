@@ -1238,7 +1238,8 @@ void Graphics::movie_frame(const wa2::movie::VideoFrame& frame,const wa2::graphi
     submit(GL_TRIANGLES,vertices,{});applied.reset();const auto error=gl.GetError();if(error)stop("GL movie frame error "+std::to_string(error));
     ++movie_frames;last_drawable_size={w,h};last_movie_client=viewport.size;last_movie_size={frame.width,frame.height};
     last_movie_source=view.source;last_movie_requested=view.destination;last_movie_destination=destination;
-    SDL_GL_SwapWindow(window);finish_presentation(FrameTrace::now());host->frame_submitted();
+    SDL_GL_SwapWindow(window);finish_presentation(FrameTrace::now());
+    host->movie_frame_submitted(view.filename,frame.time_us,frame.width,frame.height);
 }
 void Graphics::restore_game(){if(context && backbuffer && !stopped){enter(false);present(std::array<U32,5>{},true);}}
 void Graphics::draw_subtitles(int w,int h,const std::array<int,4>& destination){

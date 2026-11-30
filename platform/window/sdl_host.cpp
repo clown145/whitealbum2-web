@@ -111,6 +111,10 @@ public:
         const auto extent=backbuffer_size(source,width,height,windowed);if(!extent)throw std::runtime_error("invalid source backbuffer dimensions");render_extent=*extent;
         if(!options.mobile && !windowed && SDL_SetWindowFullscreen(window,SDL_WINDOW_FULLSCREEN_DESKTOP))throw std::runtime_error(SDL_GetError());return window;}
     void frame_submitted()override{if(options.frame_submitted)options.frame_submitted();}
+    void movie_frame_submitted(std::string_view name,std::int64_t time_us,int width,int height)override{
+        frame_submitted();
+        if(options.movie_frame_submitted)options.movie_frame_submitted(name,time_us,width,height);
+    }
     void create(const WindowSpec& value)override{enter();event_pump.reset();if(window){popups.create(value,id);return;}if(value.parent)throw std::runtime_error("main SDL window cannot have a source owner");initialize();spec=value;id=value.token;
         auto flags=std::uint32_t(SDL_WINDOW_OPENGL|SDL_WINDOW_ALLOW_HIGHDPI);if(options.mobile)flags|=SDL_WINDOW_FULLSCREEN_DESKTOP;else flags|=SDL_WINDOW_RESIZABLE;
         if(!(value.style&0x10000000))flags|=SDL_WINDOW_HIDDEN;

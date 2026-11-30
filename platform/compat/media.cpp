@@ -27,7 +27,6 @@ struct Graph {
     std::array<U32,46> properties{};graphics::MovieView view;
     std::u16string caption;std::shared_ptr<const void> last_frame;
     U32 event_handle{},references{},state{},notify_window{},notify_message{},notify_parameter{},notify_flags{};
-    std::string filename;
     int volume{},balance{};bool completion{},shown{},skipped{};std::int64_t start{},elapsed{},last_pump{},last_frame_time{-1};
 };
 struct Object {Kind kind;U32 references{1};std::shared_ptr<Graph> graph;};
@@ -63,7 +62,7 @@ class Media {
     U32 render_error(U32 hr,std::string error){++render_failures;last_render=last_failure=hr;last_error=std::move(error);last_failure_file=last_file;last_failure_error=last_error;return hr;}
     void complete(Graph& graph){if(graph.completion)return;graph.completion=true;graph.state=0;notify(graph,1);++completed;}
     U32 skip(Graph& graph,U32 hr,std::string reason,bool finish_now){
-        last_file=graph.filename;render_error(hr,std::move(reason));++skipped_movies;last_skip_file=graph.filename;last_skip_reason=last_error;
+        last_file=graph.view.filename;render_error(hr,std::move(reason));++skipped_movies;last_skip_file=graph.view.filename;last_skip_reason=last_error;
         stop(graph);graph.source.reset();graph.skipped=true;
         // The source configures its movie rectangle before Run, even when a
         // damaged movie will complete immediately. Keep those dimensions valid.
@@ -73,10 +72,10 @@ class Media {
         if(finish_now)complete(graph);return last_render=ok;
     }
     U32 render(Graph& graph,U32 filename){stop(graph);graph.source.reset();graph.info={};
-        graph.completion=graph.skipped=false;graph.filename.clear();graph.elapsed=0;graph.events.clear();graph.delivered.clear();if(graph.event_handle)kernel("ResetEvent",{graph.event_handle});
+        graph.completion=graph.skipped=false;graph.view.filename.clear();graph.elapsed=0;graph.events.clear();graph.delivered.clear();if(graph.event_handle)kernel("ResetEvent",{graph.event_handle});
         last_file.clear();last_error.clear();if(!filename)return render_error(pointer_error,"null movie filename");
         const auto name=p.read_wstring(filename);const auto encoded=encode_text(65001,name);last_file.assign(encoded.bytes.begin(),encoded.bytes.end());
-        graph.filename=last_file;
+        graph.view.filename=last_file;
         if(name.empty())return render_error(invalid,"empty movie filename");
         std::shared_ptr<resource::Source> source;
         try{source=services.open(p,name);

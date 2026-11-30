@@ -89,7 +89,8 @@ export class RemotePakStore {
   constructor(manifest, options = {}) {
     this.manifest = normalizeManifest(manifest, options.baseUrl);
     for (const file of this.manifest.files) {
-      this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]) });
+      const movie = options.movieReadAhead === true && /^(?:IC\/)?mv[0-9]{3}\.pak$/i.test(file.path);
+      this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]), movie });
     }
     this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
     if (typeof this.#fetch !== 'function') throw new TypeError('A fetch implementation is required');
@@ -113,12 +114,21 @@ export class RemotePakStore {
     integer(length, 'read length', 0, file.size - offset);
     const output = new Uint8Array(length);
     const end = offset + length;
+    // FFmpeg can seek while probing. Fetch a wider interval only after a
+    // contiguous decoder read, and only if the interval fits the RAM cache.
+    let readAhead = 0;
+    if (file.movie && length) {
+      if (file.nextMovieOffset === offset && length >= 8192 && this.#entryLimit) {
+        readAhead = Math.min(256 * 1024, this.#chunkSize, this.#byteLimit);
+      }
+      file.nextMovieOffset = end;
+    }
     let cursor = offset;
     while (cursor < end) {
       // Reserve holes before awaiting I/O. Concurrent readers can join a pending
       // interval even when their requested start or end differs from its owner.
       let covering;
-      let next = end;
+      let next = Math.max(end, cursor + Math.min(readAhead, file.size - cursor));
       const consider = interval => {
         if (interval.key !== file.key || interval.end <= cursor) return;
         if (interval.start > cursor) next = Math.min(next, interval.start);
@@ -127,10 +137,21 @@ export class RemotePakStore {
       for (const interval of this.#cached.keys()) consider(interval);
       for (const interval of this.#pending) consider(interval);
       if (!covering) {
-        covering = this.#reserve(file, cursor, cursor + Math.min(next - cursor, this.#chunkSize));
+        const stop = cursor + Math.min(next - cursor, this.#chunkSize);
+        covering = this.#reserve(file, cursor, stop, stop > end);
       }
       if (this.#cached.delete(covering)) this.#cached.set(covering, true);
-      const bytes = covering.bytes ?? await covering.promise;
+      let bytes;
+      try {
+        bytes = covering.bytes ?? await covering.promise;
+      } catch (error) {
+        if (!covering.speculative) throw error;
+        // A server may accept the needed bytes but reject the wider range.
+        // Retry with exactly the caller's request, retaining ETag validation.
+        file.movie = false;
+        readAhead = 0;
+        continue;
+      }
       const stop = Math.min(end, covering.end);
       output.set(bytes.subarray(cursor - covering.start, stop - covering.start), cursor - offset);
       cursor = stop;
@@ -138,8 +159,8 @@ export class RemotePakStore {
     return output;
   }
 
-  #reserve(file, start, end) {
-    const interval = { key: file.key, start, end };
+  #reserve(file, start, end, speculative) {
+    const interval = { key: file.key, start, end, speculative };
     this.#pending.add(interval);
     interval.promise = this.#load(file, start, end)
       .then(bytes => {

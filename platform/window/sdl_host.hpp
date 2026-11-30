@@ -6,6 +6,7 @@ struct SdlHostOptions {
     std::shared_ptr<Widgets> widgets;
     std::function<void()> frame_submitted;
     bool limit_60_fps{};
+    std::function<void(std::string_view, std::int64_t, int, int)> movie_frame_submitted;
 };
 // The SDL main window, input mapping and frame submission hook are shared on
 // desktop and mobile. Only native widget/device details differ.

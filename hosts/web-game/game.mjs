@@ -1,6 +1,7 @@
 import { normalizeManifest, RemotePakStore } from './remote-pak.mjs';
 import { OpfsRangeCache } from './opfs-cache.mjs';
 import { createBrowserWidgets } from './browser-widgets.mjs';
+import { createWorkletOutput } from './audio-device.mjs';
 
 const byId = id => document.getElementById(id);
 const status = message => { byId('status').textContent = message; };
@@ -60,25 +61,25 @@ byId('launcher').addEventListener('submit', async event => {
 
     try {
         requireBrowser();
-        // Unlock SDL's actual device during the initiating user gesture.
-        // SDL's Emscripten audio driver reuses Module.SDL2.audioContext.
+        // Resume the actual output context during the initiating user gesture.
         const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!Audio) throw new Error('此浏览器未提供 Web Audio。');
         audio = new Audio();
         status('正在读取资源清单和游戏加载器…');
-        const [manifest, createGame] = await Promise.all([
-            loadManifest(byId('manifest').value.trim()), loadRuntime(), audio.resume(),
+        const [manifest, createGame, output] = await Promise.all([
+            loadManifest(byId('manifest').value.trim()), loadRuntime(), createWorkletOutput(audio), audio.resume(),
             navigator.storage.getDirectory()
         ]);
+        globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
-        const store = new RemotePakStore(manifest, { persistentCache: new OpfsRangeCache() });
+        const store = new RemotePakStore(manifest, { persistentCache: new OpfsRangeCache(), movieReadAhead: true });
         widgets = createBrowserWidgets(byId('wa2-widgets'));
         byId('stage').hidden = false;
         byId('canvas').focus();
         status('正在加载游戏 WASM…');
         enteredFactory = true;
         await createGame({
-            canvas: byId('canvas'), SDL2: { audioContext: audio },
+            canvas: byId('canvas'), wa2Audio: output,
             arguments: ['--language', byId('language').value],
             wa2Widgets: widgets, wa2Files: files.map(({ path, size }) => ({ path, size })),
             wa2ReadRange(index, offset, length) {

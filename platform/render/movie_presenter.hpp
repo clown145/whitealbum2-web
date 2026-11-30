@@ -3,11 +3,13 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 namespace wa2::graphics {
 struct MovieView {
     std::uint32_t owner{};
     std::array<int,4> source{},destination{};
     bool visible{true};
+    std::string filename;
 };
 class MoviePresenter {
 public:

@@ -26,9 +26,12 @@ else()
     endif()
     set(WA2_SOUND_SDL_TARGET wa2_sdl_host)
 endif()
-add_library(wa2_shared_audio STATIC
-    "${WA2_SHARED_ROOT}/port/audio.cpp"
-    "${WA2_SHARED_ROOT}/platform/sdl_audio.cpp")
+if(EMSCRIPTEN)
+    set(wa2_device_output "${WA2_SHARED_ROOT}/platform/web/worklet-output.cpp")
+else()
+    set(wa2_device_output "${WA2_SHARED_ROOT}/platform/sdl_audio.cpp")
+endif()
+add_library(wa2_shared_audio STATIC "${WA2_SHARED_ROOT}/port/audio.cpp" "${wa2_device_output}")
 target_compile_features(wa2_shared_audio PUBLIC cxx_std_20)
 target_include_directories(wa2_shared_audio PUBLIC
     "${WA2_SHARED_ROOT}/tools/WindowsRecompTool-main/include"

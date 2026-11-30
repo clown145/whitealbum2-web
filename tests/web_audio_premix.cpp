@@ -39,7 +39,7 @@ void checkProducer() {
     for (unsigned open = 0; open < 2; ++open) {
         const unsigned start = open * sizeof(output);
         require(buffer->seek(start), "source seek");
-        wa2::web::AudioPremix producer(mixer, 48000, 4, errors);
+        wa2::web::AudioPremix producer(mixer, 48000, 8, errors);
         output.fill(10);
         require(producer.read(output) == 0 && std::all_of(output.begin(), output.end(), [](float x){ return x == 0; }),
                 "new device replayed stale PCM");

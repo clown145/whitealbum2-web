@@ -90,3 +90,79 @@ test("transient failures are retried and only verified PAK bytes count", async (
     assert.equal(calls, 2);
     assert.deepEqual(store.stats(), { networkRequests: 1, networkBytes: 6 });
 });
+
+const KiB = 1024;
+const moviePath = 'IC/MV020.PAK';
+const movieBytes = Uint8Array.from({ length: 640 * KiB }, (_, i) => (i + (i >>> 10)) & 255);
+function movieFixture({ name = moviePath, onFetch, ...options } = {}) {
+    const requests = [];
+    const file = { path: name, url: 'https://example.test/object', size: movieBytes.length, etag };
+    const store = new RemotePakStore({ version: 1, files: [file] }, {
+        movieReadAhead: true, retries: 0, ...options,
+        fetch: async (_, request) => {
+            const [start, end] = rangeRequest(request);
+            requests.push([start, end]);
+            const failure = await onFetch?.(start, end);
+            return failure || new Response(movieBytes.slice(start, end), { status: 206, headers: {
+                ETag: etag, 'Content-Range': `bytes ${start}-${end - 1}/${file.size}`
+            } });
+        }
+    });
+    const read = async (offset, length) => {
+        assert.deepEqual(await store.read(name, offset, length), movieBytes.slice(offset, offset + length));
+    };
+    return { read, requests, store };
+}
+
+test('movie probes and seeks are exact, sequential reads reuse a bounded window through EOF', async () => {
+    const { read, requests } = movieFixture();
+    await read(0, 16 * KiB);
+    await read(16 * KiB, 16 * KiB);
+    await read(32 * KiB, 16 * KiB);
+    await read(400 * KiB, 16 * KiB); // seek
+    await read(416 * KiB, 16 * KiB);
+    await read(movieBytes.length - 9, 9);
+    await read(movieBytes.length, 0);
+    assert.deepEqual(requests, [[0, 16 * KiB], [16 * KiB, 272 * KiB],
+        [400 * KiB, 416 * KiB], [416 * KiB, movieBytes.length]]);
+});
+
+test('movie read-ahead is opt-in and leaves archive reads and small probes exact', async () => {
+    for (const fixture of [movieFixture({ movieReadAhead: false }), movieFixture({ name: 'IC/script.pak' }),
+        movieFixture({ maxCacheBytes: 0 })]) {
+        await fixture.read(0, 16 * KiB);
+        await fixture.read(16 * KiB, 16 * KiB);
+        assert.deepEqual(fixture.requests, [[0, 16 * KiB], [16 * KiB, 32 * KiB]]);
+    }
+    const { read, requests } = movieFixture();
+    await read(0, 128);
+    await read(128, 128);
+    assert.deepEqual(requests, [[0, 128], [128, 256]]);
+});
+
+test('movie read-ahead stops at a pending range and joins overlapping reads', async () => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const { read, requests } = movieFixture({ onFetch: start => start === 64 * KiB ? gate : undefined });
+    const pending = read(64 * KiB, 16 * KiB);
+    await read(0, 16 * KiB);
+    const sequential = read(16 * KiB, 16 * KiB);
+    const overlap = read(48 * KiB, 32 * KiB);
+    release();
+    await Promise.all([pending, sequential, overlap]);
+    assert.deepEqual(requests, [[64 * KiB, 80 * KiB], [0, 16 * KiB], [16 * KiB, 64 * KiB]]);
+});
+
+test('a failed movie window retries only needed bytes and preserves ETag enforcement', async () => {
+    const { read, requests, store } = movieFixture({ onFetch: (start, end) => {
+        if (end - start > 16 * KiB) return new Response(null, { status: 416 });
+        if (start === 32 * KiB) return new Response(movieBytes.slice(start, end), { status: 206,
+            headers: { ETag: '"changed"', 'Content-Range': `bytes ${start}-${end - 1}/${movieBytes.length}` } });
+    } });
+    await read(0, 16 * KiB);
+    await read(16 * KiB, 16 * KiB);
+    await assert.rejects(() => read(32 * KiB, 16 * KiB), /ETag/);
+    assert.deepEqual(requests, [[0, 16 * KiB], [16 * KiB, 272 * KiB],
+        [16 * KiB, 32 * KiB], [32 * KiB, 48 * KiB]]);
+    assert.deepEqual(store.stats(), { networkRequests: 2, networkBytes: 32 * KiB });
+});

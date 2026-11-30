@@ -32,6 +32,11 @@ public:
         samples_.resize(std::size_t(capacity) * 2);
     }
 
+    unsigned capacity() const noexcept { return capacity_; }
+    const float* samples() const noexcept { return samples_.data(); }
+    const auto* writtenCounter() const noexcept { return &written_; }
+    auto* readCounter() noexcept { return &read_; }
+
     unsigned writable() const noexcept {
         const auto written = written_.load(std::memory_order_relaxed);
         return capacity_ - (written - read_.load(std::memory_order_acquire));
@@ -62,8 +67,8 @@ public:
     }
 };
 
-// SDL invokes its WebAudio callback on the DOM thread. Only the producer
-// below may enter Mixer, which takes locks also used by the game and decoders.
+// Only the producer enters Mixer, which takes locks also used by the game
+// and decoders. The browser's AudioWorklet consumes the published ring.
 class AudioPremix {
     audio::Mixer& mixer_;
     std::atomic<std::uint64_t>& errors_;
@@ -104,10 +109,10 @@ class AudioPremix {
     }
 
 public:
-    AudioPremix(audio::Mixer& mixer, unsigned rate, std::uint16_t callbackFrames,
+    AudioPremix(audio::Mixer& mixer, unsigned rate, unsigned capacityFrames,
                 std::atomic<std::uint64_t>& errors)
         : mixer_(mixer), errors_(errors), rate_(rate),
-          fifo_(std::bit_ceil(2 * std::max(1u, unsigned(callbackFrames)))),
+          fifo_(capacityFrames),
           producer_(&AudioPremix::produce, this) {}
 
     ~AudioPremix() {
@@ -126,6 +131,7 @@ public:
         changed_.notify_one();
     }
 
+    StereoFifo& fifo() noexcept { return fifo_; }
     unsigned read(std::span<float> output) noexcept { return fifo_.read(output); }
 };
 

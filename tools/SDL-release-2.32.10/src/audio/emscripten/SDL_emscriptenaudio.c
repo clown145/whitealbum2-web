@@ -180,7 +180,6 @@ static void EMSCRIPTENAUDIO_CloseDevice(_THIS)
             SDL2.capture = undefined;
         } else {
             if (SDL2.audio.scriptProcessorNode != undefined) {
-                SDL2.audio.scriptProcessorNode.onaudioprocess = null;
                 SDL2.audio.scriptProcessorNode.disconnect();
             }
             if (SDL2.audio.silenceTimer !== undefined) {
@@ -235,7 +234,7 @@ static int EMSCRIPTENAUDIO_OpenDevice(_THIS, const char *devname)
                 }
             }
         }
-        return SDL2.audioContext === undefined ? -1 : SDL2.audioContext.sampleRate;
+        return SDL2.audioContext === undefined ? -1 : 0;
     }, iscapture);
 /* *INDENT-ON* */ /* clang-format on */
 
@@ -270,9 +269,11 @@ static int EMSCRIPTENAUDIO_OpenDevice(_THIS, const char *devname)
 #endif
     this->hidden = (struct SDL_PrivateAudioData *)0x1;
 
-    /* The Web Audio context belongs to the DOM thread. A pthread opening
-       the device has its own Module and cannot query that context locally. */
-    this->spec.freq = result;
+    /* limit to native freq */
+    this->spec.freq = EM_ASM_INT({
+      var SDL2 = Module['SDL2'];
+      return SDL2.audioContext.sampleRate;
+    });
 
     SDL_CalculateAudioSpec(&this->spec);
 
@@ -340,10 +341,9 @@ static int EMSCRIPTENAUDIO_OpenDevice(_THIS, const char *devname)
         /* setup a ScriptProcessorNode */
         MAIN_THREAD_EM_ASM({
             var SDL2 = Module['SDL2'];
-            var playback = SDL2.audio;
             SDL2.audio.scriptProcessorNode = SDL2.audioContext['createScriptProcessor']($1, 0, $0);
             SDL2.audio.scriptProcessorNode['onaudioprocess'] = function (e) {
-                if (SDL2.audio !== playback) { return; }
+                if ((SDL2 === undefined) || (SDL2.audio === undefined)) { return; }
                 // if we're actually running the node, we don't need the fake callback anymore, so kill it.
                 if (SDL2.audio.silenceTimer !== undefined) {
                     clearInterval(SDL2.audio.silenceTimer);
@@ -360,7 +360,6 @@ static int EMSCRIPTENAUDIO_OpenDevice(_THIS, const char *devname)
                 SDL2.audio.silenceBuffer = SDL2.audioContext.createBuffer($0, $1, SDL2.audioContext.sampleRate);
                 SDL2.audio.silenceBuffer.getChannelData(0).fill(0.0);
                 var silence_callback = function() {
-                    if (SDL2.audio !== playback) { return; }
                     if ((typeof navigator.userActivation) !== 'undefined') {
                         if (navigator.userActivation.hasBeenActive) {
                             SDL2.audioContext.resume();

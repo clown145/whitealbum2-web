@@ -8,6 +8,7 @@
 #include <SDL.h>
 #include <emscripten/em_asm.h>
 #include <emscripten/threading.h>
+#include <winrecomp/win32_state.hpp>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -41,16 +42,43 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(startup.options.data_root);
         startup.options.allow_file_write = true;
         startup.files = wa2::platform::compat::local_files(startup.options.data_root);
-        startup.mount_resources = [](wr::Process& process) {
+        wr::Process* live_process = nullptr;
+        startup.mount_resources = [&live_process](wr::Process& process) {
             auto mount = wa2::platform::compat::local_resource_mount("/wa2");
             wa2::platform::compat::install_resource_mount(process, std::move(mount));
+            // Shutdown hooks run in reverse order. Disarm these diagnostics
+            // before the media graph restores a frame while releasing its GL view.
+            process.state().shutdown.push_back([&live_process] { live_process = nullptr; });
+            live_process = &process;
         };
         wa2::window::SdlHostOptions window;
         window.embedded_gl = true;
         window.widgets = wa2::window::native_widgets();
-        window.frame_submitted = [frames = std::uint64_t{}]() mutable {
+        window.frame_submitted = [&live_process, frames = std::uint64_t{}, last_graph = std::string{}]() mutable {
             ++frames;
             if (frames == 1 || frames == 120 || frames == 600 || frames == 1800) report("frame", std::to_string(frames).c_str());
+            if ((frames == 120 || frames % 600 == 0) && live_process) {
+                const auto graph = live_process->state().reports.at("directshow")();
+                if (graph != last_graph) {
+                    report("movie-graph", graph.c_str());
+                    last_graph = graph;
+                }
+            }
+        };
+        window.movie_frame_submitted = [name = std::string{}, previous_us = std::int64_t{-1},
+                                        frames = std::uint64_t{}](std::string_view file, std::int64_t pts_us,
+                                                                  int width, int height) mutable {
+            if (name != file || pts_us < previous_us) {
+                name = file;
+                frames = 0;
+            }
+            previous_us = pts_us;
+            ++frames;
+            if (frames == 1 || frames % 120 == 0) {
+                const auto detail = name + " frame=" + std::to_string(frames) + " pts_us=" +
+                    std::to_string(pts_us) + " " + std::to_string(width) + "x" + std::to_string(height);
+                report("movie-frame", detail.c_str());
+            }
         };
         startup.window = wa2::window::sdl_host(std::move(window));
         report("enter");
