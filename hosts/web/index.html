@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PAK 资源查看器</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>PAK 资源查看器</h1>
+      <p>按需解压 KCAP / LAC 成员，或读取直装影片的指定字节区间。</p>
+    </header>
+    <form id="source">
+      <fieldset id="source-fields">
+        <label for="manifest">资源清单地址</label>
+        <div class="control-row">
+          <input id="manifest" name="manifest" placeholder="https://example.org/manifest.json" required spellcheck="false">
+          <button type="submit">加载清单</button>
+        </div>
+      </fieldset>
+    </form>
+    <form id="archive" hidden>
+      <fieldset id="archive-fields">
+        <label for="archive-path">资源包</label>
+        <div class="control-row">
+          <select id="archive-path"></select>
+          <button type="submit">打开资源包</button>
+        </div>
+      </fieldset>
+    </form>
+    <p class="status" id="status" role="status"></p>
+    <p id="network-stats" hidden></p>
+    <section id="directory" hidden aria-labelledby="directory-name">
+      <h2 id="directory-name"></h2>
+      <table>
+        <thead><tr><th scope="col">成员</th><th scope="col">存储字节</th><th scope="col">格式</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <nav aria-label="成员列表翻页">
+        <button type="button" id="previous">上一页</button>
+        <span id="range"></span>
+        <button type="button" id="next">下一页</button>
+      </nav>
+    </section>
+    <section id="media" hidden aria-labelledby="media-title">
+      <h2 id="media-title"></h2>
+      <p id="media-size"></p>
+      <nav aria-label="影片数据范围">
+        <button id="head-bytes" type="button">读取头部 64 KiB</button>
+        <button id="tail-bytes" type="button">读取尾部 64 KiB</button>
+      </nav>
+    </section>
+    <section id="result" hidden aria-labelledby="result-title">
+      <h2 id="result-title">读取结果</h2>
+      <p id="member-result"></p>
+      <div><strong>SHA-256</strong> <code id="digest"></code></div>
+    </section>
+  </main>
+</body>
+</html>

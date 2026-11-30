@@ -98,6 +98,7 @@ SC 不提供全部解锁测试模式。
 ## 文档与开发
 
 - [Windows → Android 静态重编译与性能优化工作流](docs/WINDOWS_TO_ANDROID_AOT.md)
+- [浏览器 PAK 资源查看器](docs/WEB_PAK.md)可从本地副本按需读取 KCAP/LAC 目录和成员，在浏览器中解压。
 - [Windows PAK 打包 / 解包工具](docs/PAK_TOOL.md)：选择文件夹打包，或选择 PAK 解包，支持 KCAP/LAC。
 - [Android 安装与目录授权](docs/ANDROID.md)
 - [安卓启动入口与运行模块接入](docs/STANDALONE_LAUNCHER.md)

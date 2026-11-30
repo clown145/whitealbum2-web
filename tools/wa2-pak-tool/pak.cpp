@@ -1,5 +1,6 @@
 #include "pak.hpp"
 #include "integrity.hpp"
+#include "../../engine/movie_signature.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -226,20 +227,6 @@ public:
         return result;
     }
 };
-std::string movie_extension(std::span<const std::uint8_t> h) {
-    const auto starts = [&](std::initializer_list<unsigned> bytes) {
-        return h.size() >= bytes.size() && std::equal(bytes.begin(), bytes.end(), h.begin());
-    };
-    if(starts({0x30,0x26,0xb2,0x75,0x8e,0x66,0xcf,0x11,0xa6,0xd9,0x00,0xaa,0x00,0x62,0xce,0x6c})) return ".wmv";
-    if(h.size() >= 12 && std::equal(h.begin()+4, h.begin()+8, "ftyp")) return ".mp4";
-    if(h.size() >= 12 && std::equal(h.begin(), h.begin()+4, "RIFF") && std::equal(h.begin()+8, h.begin()+12, "AVI ")) return ".avi";
-    if(starts({0x1a,0x45,0xdf,0xa3})) return ".mkv";
-    if(starts({'F','L','V'})) return ".flv";
-    if(starts({0,0,1,0xba}) || starts({0,0,1,0xb3})) return ".mpg";
-    if(h.size() > 376 && h[0] == 0x47 && h[188] == 0x47 && h[376] == 0x47) return ".ts";
-    if(starts({'O','g','g','S'})) return ".ogg";
-    return {};
-}
 Index read_index(std::ifstream& input, std::uint64_t size, unsigned codepage, const Options& options) {
     if(size < 4) throw Error(ErrorKind::format, "File is too short to be a valid WA2 PAK");
     Bytes header(std::size_t(std::min<std::uint64_t>(512, size))); read(input, header);
@@ -247,7 +234,7 @@ Index read_index(std::ifstream& input, std::uint64_t size, unsigned codepage, co
     const bool kcap = std::equal(header.begin(), header.begin()+4, "KCAP");
     const bool lac = std::equal(header.begin(), header.begin()+4, "LAC\0");
     if(!kcap && !lac) {
-        const auto extension = movie_extension(header);
+        const auto extension = wa2::movie::movie_extension(header);
         if(extension.empty()) throw Error(ErrorKind::format, "Unsupported PAK format; expected WA2 KCAP/LAC or a recognized direct-video PAK");
         result.format = Format::movie;
         Entry entry; entry.local = fs::u8path("video" + extension); entry.stored = entry.expanded = size;

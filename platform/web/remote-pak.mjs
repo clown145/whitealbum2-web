@@ -1,0 +1,238 @@
+// Half-open offsets throughout. Only HTTP Range headers use an inclusive end.
+const MiB = 1024 * 1024;
+
+function integer(value, name, min, max = Number.MAX_SAFE_INTEGER) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new RangeError(`Invalid ${name}`);
+  }
+  return value;
+}
+
+function validPath(path) {
+  if (typeof path !== 'string' || /[\\:%?#\x00-\x1f\x7f]/u.test(path)) return false;
+  return path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+export function normalizeManifest(manifest, baseUrl = globalThis.location?.href) {
+  if (manifest?.version !== 1 || !Array.isArray(manifest.files)) {
+    throw new TypeError('Expected a version 1 PAK manifest with a files array');
+  }
+  const paths = new Set();
+  const files = manifest.files.map(entry => {
+    if (!validPath(entry?.path) || paths.has(entry.path)) {
+      throw new TypeError('Unsafe or duplicate PAK path');
+    }
+    paths.add(entry.path);
+    const size = integer(entry.size, 'PAK size', 0);
+    if (typeof entry.etag !== 'string' || !/^"[\x21\x23-\x7e\x80-\xff]*"$/u.test(entry.etag)) {
+      throw new TypeError(`A strong quoted ETag is required for ${entry.path}`);
+    }
+    if (typeof entry.url !== 'string' || !entry.url.trim()) {
+      throw new TypeError(`Missing object URL for ${entry.path}`);
+    }
+    const url = new URL(entry.url, baseUrl);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
+      throw new TypeError(`Invalid object URL for ${entry.path}`);
+    }
+    return Object.freeze({ path: entry.path, url: url.href, size, etag: entry.etag });
+  });
+  return Object.freeze({ version: 1, files: Object.freeze(files) });
+}
+
+class ProtocolError extends Error {}
+
+function discard(response) {
+  response.body?.cancel().catch(() => {});
+}
+
+async function readResponse(response, size) {
+  if (!response.body) throw new Error('Range response has no body');
+  const output = new Uint8Array(size);
+  const reader = response.body.getReader();
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.length > size - received) {
+        void reader.cancel().catch(() => {});
+        throw new ProtocolError('Range response exceeds the requested length');
+      }
+      output.set(value, received);
+      received += value.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (received !== size) throw new Error('Truncated Range response');
+  return output;
+}
+
+export class RemotePakStore {
+  #files = new Map();
+  #cached = new Map();
+  #pending = new Set();
+  #cacheBytes = 0;
+  #networkBytes = 0;
+  #networkRequests = 0;
+  #active = 0;
+  #waiters = [];
+  #fetch;
+  #persistent;
+  #chunkSize;
+  #byteLimit;
+  #entryLimit;
+  #concurrency;
+  #timeout;
+  #retries;
+
+  constructor(manifest, options = {}) {
+    this.manifest = normalizeManifest(manifest, options.baseUrl);
+    for (const file of this.manifest.files) {
+      this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]) });
+    }
+    this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
+    if (typeof this.#fetch !== 'function') throw new TypeError('A fetch implementation is required');
+    this.#persistent = options.persistentCache;
+    this.#chunkSize = integer(options.maxRangeBytes ?? MiB, 'maxRangeBytes', 1, 16 * MiB);
+    this.#byteLimit = integer(options.maxCacheBytes ?? 16 * MiB, 'maxCacheBytes', 0);
+    this.#entryLimit = integer(options.maxCacheEntries ?? 512, 'maxCacheEntries', 0);
+    this.#concurrency = integer(options.maxConcurrentRequests ?? 4, 'maxConcurrentRequests', 1, 32);
+    this.#timeout = integer(options.timeoutMs ?? 20000, 'timeoutMs', 1, 2147483647);
+    this.#retries = integer(options.retries ?? 2, 'retries', 0, 5);
+  }
+
+  stats() {
+    return { networkBytes: this.#networkBytes, networkRequests: this.#networkRequests };
+  }
+
+  async read(path, offset, length) {
+    const file = this.#files.get(path);
+    if (!file) throw new Error(`Unknown PAK path: ${path}`);
+    integer(offset, 'read offset', 0, file.size);
+    integer(length, 'read length', 0, file.size - offset);
+    const output = new Uint8Array(length);
+    const end = offset + length;
+    let cursor = offset;
+    while (cursor < end) {
+      // Reserve holes before awaiting I/O. Concurrent readers can join a pending
+      // interval even when their requested start or end differs from its owner.
+      let covering;
+      let next = end;
+      const consider = interval => {
+        if (interval.key !== file.key || interval.end <= cursor) return;
+        if (interval.start > cursor) next = Math.min(next, interval.start);
+        else if (!covering || interval.end > covering.end) covering = interval;
+      };
+      for (const interval of this.#cached.keys()) consider(interval);
+      for (const interval of this.#pending) consider(interval);
+      if (!covering) {
+        covering = this.#reserve(file, cursor, cursor + Math.min(next - cursor, this.#chunkSize));
+      }
+      if (this.#cached.delete(covering)) this.#cached.set(covering, true);
+      const bytes = covering.bytes ?? await covering.promise;
+      const stop = Math.min(end, covering.end);
+      output.set(bytes.subarray(cursor - covering.start, stop - covering.start), cursor - offset);
+      cursor = stop;
+    }
+    return output;
+  }
+
+  #reserve(file, start, end) {
+    const interval = { key: file.key, start, end };
+    this.#pending.add(interval);
+    interval.promise = this.#load(file, start, end)
+      .then(bytes => {
+        if (bytes.length <= this.#byteLimit && this.#entryLimit > 0) {
+          interval.bytes = bytes;
+          this.#cached.set(interval, true);
+          this.#cacheBytes += bytes.length;
+          while (this.#cacheBytes > this.#byteLimit || this.#cached.size > this.#entryLimit) {
+            const oldest = this.#cached.keys().next().value;
+            this.#cached.delete(oldest);
+            this.#cacheBytes -= oldest.bytes.length;
+          }
+        }
+        return bytes;
+      })
+      .finally(() => { this.#pending.delete(interval); });
+    return interval;
+  }
+
+  async #load(file, start, end) {
+    if (this.#active >= this.#concurrency) {
+      await new Promise(resolve => this.#waiters.push(resolve));
+    } else {
+      this.#active++;
+    }
+    try {
+      if (!this.#persistent) return await this.#download(file, start, end);
+      const result = new Uint8Array(end - start);
+      let cursor = start;
+      while (cursor < end) {
+        let hit;
+        try { hit = await this.#persistent.find(file.key, cursor, end); } catch { /* Cache unavailable. */ }
+        if (hit && (!Number.isSafeInteger(hit.start) || hit.start < cursor ||
+            !(hit.bytes instanceof Uint8Array) || !hit.bytes.length || hit.bytes.length > end - hit.start)) {
+          hit = undefined;
+        }
+        const stop = hit?.start ?? end;
+        if (cursor < stop) {
+          const bytes = await this.#download(file, cursor, stop);
+          result.set(bytes, cursor - start);
+          try { await this.#persistent.put(file.key, cursor, bytes); } catch { /* Quota or unsupported. */ }
+          cursor = stop;
+        }
+        if (hit) {
+          result.set(hit.bytes, cursor - start);
+          cursor += hit.bytes.length;
+        }
+      }
+      return result;
+    } finally {
+      const next = this.#waiters.shift();
+      if (next) next();
+      else this.#active--;
+    }
+  }
+
+  async #download(file, start, end) {
+    for (let attempt = 0; ; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.#timeout);
+      try {
+        const response = await this.#fetch(file.url, {
+          headers: { Range: `bytes=${start}-${end - 1}` }, signal: controller.signal, cache: 'no-store',
+        });
+        if (response.status !== 206) {
+          discard(response);
+          if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+            throw new Error(`Range server returned HTTP ${response.status}`);
+          }
+          throw new ProtocolError(`Expected HTTP 206, got ${response.status} for ${file.path}`);
+        }
+        const headers = response.headers;
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(headers.get('Content-Range') ?? '');
+        const encoding = (headers.get('Content-Encoding') ?? 'identity').toLowerCase();
+        const length = headers.get('Content-Length');
+        if (!range || Number(range[1]) !== start || Number(range[2]) !== end - 1 ||
+            Number(range[3]) !== file.size || headers.get('ETag') !== file.etag ||
+            encoding !== 'identity' || (length !== null && (!/^\d+$/.test(length) || Number(length) !== end - start))) {
+          discard(response);
+          throw new ProtocolError(`Unexpected Range, length, encoding or ETag for ${file.path}`);
+        }
+        const bytes = await readResponse(response, end - start);
+        // Count completed payloads once. A failed attempt contributes nothing;
+        // a later successful retry contributes only its validated payload.
+        this.#networkBytes += bytes.length;
+        this.#networkRequests++;
+        return bytes;
+      } catch (error) {
+        if (error instanceof ProtocolError || attempt >= this.#retries) throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+      await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt));
+    }
+  }
+}
