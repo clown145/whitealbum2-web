@@ -886,6 +886,13 @@ static EM_BOOL Emscripten_HandleResize(int eventType, const EmscriptenUiEvent *u
     SDL_WindowData *window_data = userData;
     SDL_bool force = SDL_FALSE;
 
+#ifdef WA2_BROWSER_WEBGL
+    if (window_data->external_size && (window_data->window->flags & SDL_WINDOW_RESIZABLE)) {
+        Emscripten_SyncExternalCanvas(window_data);
+        return 0;
+    }
+#endif
+
     /* update pixel ratio */
     if (window_data->window->flags & SDL_WINDOW_ALLOW_HIGHDPI) {
         if (window_data->pixel_ratio != emscripten_get_device_pixel_ratio()) {

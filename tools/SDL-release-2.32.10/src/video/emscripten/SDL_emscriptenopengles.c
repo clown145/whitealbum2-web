@@ -99,6 +99,7 @@ SDL_GLContext Emscripten_GLES_CreateContext(_THIS, SDL_Window *window)
         SDL_free(context);
         return NULL;
     }
+    Emscripten_UpdateDrawableSize(data, context->handle);
     return context;
 }
 

@@ -50,7 +50,17 @@ typedef struct SDL_WindowData
     SDL_bool fullscreen_resize;
 
     SDL_bool has_pointer_lock;
+    /* WA2: a CSS-sized canvas and the actual WebGL drawing buffer have
+       different units. Keep the struct layout identical in all SDL sources. */
+    int css_width, css_height;
+    int canvas_width, canvas_height;
+    int drawable_width, drawable_height;
 } SDL_WindowData;
+
+#ifdef WA2_BROWSER_WEBGL
+extern void Emscripten_SyncExternalCanvas(SDL_WindowData *data);
+extern void Emscripten_UpdateDrawableSize(SDL_WindowData *data, EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context);
+#endif
 
 #endif /* SDL_emscriptenvideo_h_ */
 

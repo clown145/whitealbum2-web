@@ -138,7 +138,15 @@ int Emscripten_VideoInit(_THIS)
 
     /* Use a fake 32-bpp desktop mode */
     mode.format = SDL_PIXELFORMAT_RGB888;
+#ifdef WA2_BROWSER_WEBGL
+    /* The shared Win32 program uses this desktop to lay out D3D and movie
+       destinations. Its native desktop is landscape in game pixels. The
+       browser's CSS viewport and DPR only size the final presentation. */
+    mode.w = 1280;
+    mode.h = 720;
+#else
     emscripten_get_screen_size(&mode.w, &mode.h);
+#endif
 
     mode.refresh_rate = 0;
     mode.driverdata = NULL;
@@ -170,12 +178,17 @@ static int Emscripten_GetDisplayUsableBounds(_THIS, SDL_VideoDisplay *display, S
     if (rect) {
         rect->x = 0;
         rect->y = 0;
+#ifdef WA2_BROWSER_WEBGL
+        rect->w = display->current_mode.w;
+        rect->h = display->current_mode.h;
+#else
         rect->w = MAIN_THREAD_EM_ASM_INT({
             return window.innerWidth;
         });
         rect->h = MAIN_THREAD_EM_ASM_INT({
             return window.innerHeight;
         });
+#endif
     }
     return 0;
 }
@@ -209,6 +222,47 @@ static void Emscripten_PumpEvents(_THIS)
 #endif
 }
 
+#ifdef WA2_BROWSER_WEBGL
+void Emscripten_UpdateDrawableSize(SDL_WindowData *data, EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context)
+{
+    int w, h;
+    data->drawable_width = data->canvas_width;
+    data->drawable_height = data->canvas_height;
+    if (context && emscripten_webgl_get_drawing_buffer_size(context, &w, &h) == EMSCRIPTEN_RESULT_SUCCESS) {
+        data->drawable_width = w;
+        data->drawable_height = h;
+    }
+}
+
+void Emscripten_SyncExternalCanvas(SDL_WindowData *data)
+{
+    SDL_Window *window = data->window;
+    double w, h;
+    if (emscripten_get_element_css_size(data->canvas_id, &w, &h) == EMSCRIPTEN_RESULT_SUCCESS && w > 0 && h > 0) {
+        const double ratio = (window->flags & SDL_WINDOW_ALLOW_HIGHDPI) ? emscripten_get_device_pixel_ratio() : 1;
+        const int pixels_w = SDL_max(1, (int)SDL_floor(w * ratio));
+        const int pixels_h = SDL_max(1, (int)SDL_floor(h * ratio));
+        data->css_width = SDL_max(1, (int)w);
+        data->css_height = SDL_max(1, (int)h);
+        data->pixel_ratio = (float)ratio;
+        /* Setting the canvas size resets its backing buffer even when the size
+           is unchanged. Keep the Emscripten offscreen FBO and canvas in sync. */
+        if ((pixels_w != data->canvas_width || pixels_h != data->canvas_height) &&
+            emscripten_set_canvas_element_size(data->canvas_id, pixels_w, pixels_h) == EMSCRIPTEN_RESULT_SUCCESS) {
+            data->canvas_width = pixels_w;
+            data->canvas_height = pixels_h;
+            /* At initial window creation the Emscripten GL TLS is not set up yet. */
+            Emscripten_UpdateDrawableSize(data, SDL_GL_GetCurrentContext() ? emscripten_webgl_get_current_context() : 0);
+        }
+    }
+    if (data->css_width && data->css_height) {
+        /* SDL_SetWindowSize may have temporarily written guest dimensions.
+           Mouse and touch events use the actual window in CSS pixels. */
+        SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, data->css_width, data->css_height);
+    }
+}
+#endif
+
 static int Emscripten_CreateWindow(_THIS, SDL_Window *window)
 {
     SDL_WindowData *wdata;
@@ -238,14 +292,21 @@ static int Emscripten_CreateWindow(_THIS, SDL_Window *window)
 
     wdata->external_size = SDL_floor(css_w) != 1 || SDL_floor(css_h) != 1;
 
+#ifdef WA2_BROWSER_WEBGL
     if ((window->flags & SDL_WINDOW_RESIZABLE) && wdata->external_size) {
-        /* external css has resized us */
-        scaled_w = css_w * wdata->pixel_ratio;
-        scaled_h = css_h * wdata->pixel_ratio;
-
-        SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, css_w, css_h);
+        wdata->window = window;
+        Emscripten_SyncExternalCanvas(wdata);
+    } else
+#endif
+    {
+        if ((window->flags & SDL_WINDOW_RESIZABLE) && wdata->external_size) {
+            /* external css has resized us */
+            scaled_w = css_w * wdata->pixel_ratio;
+            scaled_h = css_h * wdata->pixel_ratio;
+            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_RESIZED, css_w, css_h);
+        }
+        emscripten_set_canvas_element_size(wdata->canvas_id, scaled_w, scaled_h);
     }
-    emscripten_set_canvas_element_size(wdata->canvas_id, scaled_w, scaled_h);
 
     /* if the size is not being controlled by css, we need to scale down for hidpi */
     if (!wdata->external_size) {
@@ -291,6 +352,12 @@ static void Emscripten_SetWindowSize(_THIS, SDL_Window *window)
 
     if (window->driverdata) {
         data = (SDL_WindowData *)window->driverdata;
+#ifdef WA2_BROWSER_WEBGL
+        if ((window->flags & SDL_WINDOW_RESIZABLE) && data->external_size) {
+            Emscripten_SyncExternalCanvas(data);
+            return;
+        }
+#endif
         /* update pixel ratio */
         if (window->flags & SDL_WINDOW_ALLOW_HIGHDPI) {
             data->pixel_ratio = emscripten_get_device_pixel_ratio();
@@ -309,6 +376,13 @@ static void Emscripten_GetWindowSizeInPixels(_THIS, SDL_Window *window, int *w, 
     SDL_WindowData *data;
     if (window->driverdata) {
         data = (SDL_WindowData *)window->driverdata;
+#ifdef WA2_BROWSER_WEBGL
+        if ((window->flags & SDL_WINDOW_RESIZABLE) && data->external_size) {
+            *w = data->drawable_width;
+            *h = data->drawable_height;
+            return;
+        }
+#endif
         *w = window->w * data->pixel_ratio;
         *h = window->h * data->pixel_ratio;
     }

@@ -43,6 +43,7 @@ add_subdirectory("${root}/tools/SDL-release-2.32.10" sdl EXCLUDE_FROM_ALL)
 set(sdl "${root}/tools/SDL-release-2.32.10")
 set_property(SOURCE
     "${sdl}/src/video/emscripten/SDL_emscriptenvideo.c"
+    "${sdl}/src/video/emscripten/SDL_emscriptenevents.c"
     "${sdl}/src/video/emscripten/SDL_emscriptenopengles.c"
     DIRECTORY "${sdl}" APPEND PROPERTY COMPILE_DEFINITIONS WA2_BROWSER_WEBGL=1)
 set(WA2_SHARED_AOT_CHECKS OFF CACHE BOOL "" FORCE)
@@ -90,3 +91,4 @@ add_custom_target(wa2-web-release
     VERBATIM)
 
 add_subdirectory("${root}/tests/web_game_saves" save-check EXCLUDE_FROM_ALL)
+add_subdirectory("${root}/tests/web_game_present" present-check EXCLUDE_FROM_ALL)
