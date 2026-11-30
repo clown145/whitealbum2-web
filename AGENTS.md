@@ -47,9 +47,8 @@
   screen as part of installation (updated 2026-11-09).
 - Follow config/porting_contract.json. Report unknown targets and unsupported
   behavior explicitly. Component tests do not prove whole-game compatibility.
-- After each completed change and its applicable validation, commit the intended
-  source/documentation changes and push to the wa2-godot remote at
-  https://github.com/dorakyuraduang/wa2-godot, normally on main unless the user
-  specifies another branch. Verify the remote commit. If a push fails, retain
-  the local commit and explicitly report the failure. Keep game resources,
+- After validation, commit the intended source and documentation changes
+  locally. On 2026-11-30 the user withdrew authorization to push: the upstream
+  repository belongs to someone else. Keep all work local unless the user
+  explicitly requests a push and names the destination. Keep game resources,
   private analysis caches, credentials and build artifacts out of public source.

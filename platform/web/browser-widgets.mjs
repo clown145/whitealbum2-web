@@ -227,6 +227,7 @@ export function createBrowserWidgets(mount) {
     menus.delete(owner);
     if (!items.length) return;
     const nav = element('nav');
+    nav.className = 'wa2-game-menu';
     nav.setAttribute('aria-label', '游戏菜单');
     function add(parent, entries) {
       for (const item of entries) {
@@ -234,10 +235,16 @@ export function createBrowserWidgets(mount) {
         const text = (item.state & 8 ? '✓ ' : '') + label(item.text);
         const disabled = !!(item.state & 3);
         if (!disabled && item.children.length) {
-          const group = element('details'), title = element('summary');
+          const group = element('details'), title = element('summary'), contents = element('div');
           title.textContent = text;
-          group.append(title);
-          add(group, item.children);
+          contents.className = 'wa2-submenu';
+          title.addEventListener('click', () => {
+            if (!group.open) for (const sibling of parent.children) {
+              if (sibling !== group && sibling.tagName === 'DETAILS') sibling.open = false;
+            }
+          });
+          group.append(title, contents);
+          add(contents, item.children);
           parent.append(group);
         } else {
           const button = element('button');
@@ -246,6 +253,7 @@ export function createBrowserWidgets(mount) {
           button.textContent = text;
           button.onclick = () => {
             for (const group of nav.querySelectorAll('details[open]')) group.open = false;
+            nav.dispatchEvent(new Event('wa2-menu-command', { bubbles: true }));
             message(owner, wmCommand, item.id);
           };
           parent.append(button);
@@ -254,7 +262,7 @@ export function createBrowserWidgets(mount) {
     }
     add(nav, items);
     menus.set(owner, nav);
-    mount.prepend(nav);
+    (mount.querySelector('#game-menus') ?? mount).prepend(nav);
   }
   function messageBox(flags, model) {
     const sets = [[1], [1, 2], [3, 4, 5], [6, 7, 2], [6, 7], [4, 2]];

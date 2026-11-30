@@ -1,49 +1,53 @@
 // The shared title checks Sys.sav flag 202 to replay the introductory opening.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 
 const full = process.argv.includes('--full');
-const site = new URL(process.argv.slice(2).find(arg => arg !== '--full') || 'http://127.0.0.1:8081/');
+const restart = process.argv.includes('--restart');
+const site = new URL(process.argv.slice(2).find(arg => !arg.startsWith('--')) || 'http://127.0.0.1:8081/');
 if (!['localhost', '127.0.0.1'].includes(site.hostname)) throw new Error('Use a local browser game server');
 const { chromium } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
-const browser = await chromium.launch({
+const options = {
     executablePath: process.env.CHROME_BIN || undefined,
     args: ['--enable-webgl', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
-});
+};
 const isOpening = name => /(?:^|[/\\])mv02[01]\.pak$/i.test(name);
 
-try {
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    await page.goto(site.href);
-    await page.evaluate(async () => {
+async function checkProgress(page, seed) {
+    return page.evaluate(async seed => {
         const root = await navigator.storage.getDirectory();
-        if (!(await root.keys().next()).done) throw new Error('A fresh, empty test storage origin is required');
+        if (seed && !(await root.keys().next()).done) throw new Error('Use an empty test storage origin');
         let bank = root;
         for (const folder of ['wa2-main', 'Documents', 'Leaf', 'WHITE ALBUM2'])
-            bank = await bank.getDirectoryHandle(folder, { create: true });
+            bank = await bank.getDirectoryHandle(folder, { create: seed });
         // See engine/progress_layout.hpp. The flags are little-endian uint32s.
         const flags = 0x80000 + 2 * 1000000;
-        const bytes = new Uint8Array(flags + 0x1000);
-        const position = flags + 202 * 4;
-        new DataView(bytes.buffer).setUint32(position, 1, true);
-        const handle = await bank.getFileHandle('Sys.sav', { create: true });
-        const writer = await handle.createWritable();
-        await writer.write(bytes);
-        await writer.close();
-        const saved = new Uint8Array(await (await handle.getFile()).arrayBuffer());
-        if (saved.length !== bytes.length || !saved.every((value, i) => value === bytes[i]))
-            throw new Error('Failed to seed the private IC opening test save');
-    });
+        const size = flags + 0x1000;
+        const handle = await bank.getFileHandle('Sys.sav', { create: seed });
+        if (seed) {
+            const bytes = new Uint8Array(size);
+            new DataView(bytes.buffer).setUint32(flags + 202 * 4, 1, true);
+            const writer = await handle.createWritable();
+            await writer.write(bytes);
+            await writer.close();
+        }
+        const saved = new DataView(await (await handle.getFile()).arrayBuffer());
+        if (saved.byteLength !== size) throw new Error('Unexpected Sys.sav length');
+        return { opUnlocked: saved.getUint32(flags + 202 * 4, true), musicSeen: saved.getUint32(flags + 104 * 4, true) };
+    }, seed);
+}
 
+async function playOpening(page, warm) {
     const traffic = new Map();
     let graph, frame, startupRead, firstMovieTime, lastMovieTime, timer;
     const observed = new Promise((done, fail) => {
         function check() {
-            if (!frame || !graph || !isOpening(graph.last_file) || !traffic.has(frame.file)) return;
-            startupRead ??= { ...traffic.get(frame.file) };
-            if (!full || (graph.runs > 0 && graph.completions === graph.runs)) done();
+            if (!frame || !graph || !isOpening(graph.last_file) || (!warm && !traffic.has(frame.file))) return;
+            startupRead ??= { ...(traffic.get(frame.file) || { file: frame.file, bytes: 0, responses: 0 }) };
+            if (!full || warm || (graph.runs > 0 && graph.completions === graph.runs)) done();
         }
         timer = setTimeout(() => fail(new Error('Timed out waiting for the IC opening')), full ? 205000 : 150000);
         page.on('pageerror', fail);
@@ -98,15 +102,34 @@ try {
     try {
         await Promise.all([observed, page.locator('#launcher button[type=submit]').click()]);
         assert.ok(graph.runs > 0 && graph.renders > 0, 'Expected a running, rendered movie graph');
-        assert.ok(startupRead.bytes > 0 && startupRead.bytes < startupRead.size, 'Expected presentation before a full movie download');
-        if (full) assert.ok(frame.ptsUs > 120000000, 'OP ended before its final sequence');
-        console.log(JSON.stringify({ flag: 202, frame, graph, startupRead, traffic: [...traffic.values()] }));
+        if (!warm) assert.ok(startupRead.bytes > 0 && startupRead.bytes < startupRead.size, 'Expected presentation before a full movie download');
+        if (full && !warm) assert.ok(frame.ptsUs > 120000000, 'OP ended before its final sequence');
+        console.log(JSON.stringify({ warm, flag: 202, frame, graph, startupRead, traffic: [...traffic.values()] }));
     } catch (error) {
         console.error(JSON.stringify({ frame, graph, traffic: [...traffic.values()] }));
         throw error;
     } finally {
         clearTimeout(timer);
     }
+}
+
+const profile = await mkdtemp(join(tmpdir(), 'wa2-ic-opening-'));
+try {
+    for (const warm of restart ? [false, true] : [false]) {
+        const context = await chromium.launchPersistentContext(profile, options);
+        try {
+            const page = context.pages()[0] || await context.newPage();
+            await page.goto(site.href);
+            // The first game's normal title path writes flag 104 when it plays the
+            // unlocked OP. A new Chromium process must see that change on disk.
+            const flags = await checkProgress(page, !warm);
+            assert.deepEqual(flags, { opUnlocked: 1, musicSeen: warm ? 1 : 0 });
+            console.log(JSON.stringify({ warm, flags }));
+            await playOpening(page, warm);
+        } finally {
+            await context.close();
+        }
+    }
 } finally {
-    await browser.close();
+    await rm(profile, { recursive: true, force: true });
 }

@@ -75,3 +75,5 @@ target_link_options(wa2-game PRIVATE
     -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS=1
     -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=2097152)
 set_target_properties(wa2-game PROPERTIES SUFFIX ".mjs" RUNTIME_OUTPUT_DIRECTORY "${site}")
+
+add_subdirectory("${root}/tests/web_game_saves" save-check EXCLUDE_FROM_ALL)

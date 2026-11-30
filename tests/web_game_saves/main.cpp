@@ -1,0 +1,203 @@
+// Invoke the shared save and restore routines with owned, synthetic state.
+// Only the test-generated script PAK is mounted. No frame, window or sound device is created.
+#include "../../platform/web/game-files.hpp"
+#include "../../platform/compat/save_files.hpp"
+#include "../../platform/compat/resource_mount.hpp"
+#include "../../recompiled/process.hpp"
+#include "../../recompiled/save_read_scope.hpp"
+#include <emscripten/em_asm.h>
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <iostream>
+#include <fstream>
+#include <map>
+
+namespace {
+using wr::U32;
+namespace compat = wa2::platform::compat;
+constexpr U32 scriptSize = 0xd190, filePrefix = 0x134d4, scriptBytes = 12 + 5 * scriptSize;
+constexpr U32 header = 0xa4e5c0, preview = header + 88, vmPtr = 0xa3a158;
+constexpr U32 vars = 0xbc1640, varsCount = 0xbc6640, testedVar = vars + 2 * 20 + 8;
+
+void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+void put(wr::Memory& ram, U32 at, const std::string& value) {
+    ram.copy_in(at, {reinterpret_cast<const std::uint8_t*>(value.c_str()), value.size() + 1});
+}
+U32 kernel(wr::Process& p, const char* name, std::initializer_list<U32> args) {
+    return p.callback(p.resolve("kernel32.dll", name), {args.begin(), args.size()});
+}
+auto thumbnail(unsigned marker) {
+    std::array<std::uint8_t, 128 * 128 * 4> rgba;
+    for (unsigned i = 0; i < rgba.size(); ++i) rgba[i] = std::uint8_t((i / 97) ^ (i * 13) ^ marker);
+    return rgba;
+}
+void scriptVariables(wr::Process& p) {
+    // The original writer obtains the title's two story fields by name and
+    // serializes the variable bank by name, type and value.
+    const std::array<U32, 3> names{0x4a1df4, 0x4a3094, p.put_string("WEB_SAVE_FIXTURE")};
+    p.memory.store(varsCount, names.size(), 32);
+    for (unsigned i = 0; i < names.size(); ++i) {
+        p.memory.store(vars + i * 20, names[i], 32);
+        p.memory.store(vars + i * 20 + 4, 3, 8);
+        p.memory.store(vars + i * 20 + 8, 0, 32);
+    }
+}
+using Bytes = std::vector<std::uint8_t>;
+void word(Bytes& buffer, std::size_t at, U32 value) {
+    for (unsigned i = 0; i < 4; ++i) buffer.at(at + i) = std::uint8_t(value >> (8 * i));
+}
+Bytes functionCatalogue(unsigned first, unsigned end) {
+    Bytes bytes(4 + (end - first) * 120);
+    word(bytes, 0, first);
+    for (unsigned i = first; i < end; ++i) {
+        const auto at = 4 + (i - first) * 120;
+        bytes[at] = 'f';
+        word(bytes, at + 36, 3);
+    }
+    return bytes;
+}
+void attachScript(wr::Process& p, const wr::Image& image) {
+    // Minimal normal script resources; the restore must resolve names and
+    // reload the saved script, but must never enter its instruction loop.
+    std::string globals;
+    for (U32 name : {0x4a1df4, 0x4a3094}) {
+        const auto offset = image.offset(name, 64).value();
+        const auto start = image.bytes.begin() + offset;
+        const auto end = std::find(start, start + 64, 0);
+        require(end != start + 64, "unterminated image variable name");
+        globals += "3," + std::string(start, end) + ",0\r\n";
+    }
+    globals += "3,WEB_SAVE_FIXTURE,0\r\n";
+    Bytes code{'L','S','C','R'}; code.resize(36);
+    for (auto [at, value] : {std::pair{4,20}, {8,1}, {12,0}, {16,20}, {20,0}, {24,1}, {28,0}, {32,1}})
+        word(code, at, value);
+    const std::map<std::string, Bytes> entries{{"Global.vrb", {globals.begin(),globals.end()}},
+        {"LFScriptFunc.fnc",functionCatalogue(0,200)}, {"LFScriptFuncEx.fnc",functionCatalogue(200,239)},
+        {"1001.bnr",std::move(code)}, {"1001.txt",{'t',','}}};
+    Bytes pak(16 + entries.size() * 44);
+    std::memcpy(pak.data(), "KCAP", 4); word(pak, 12, entries.size());
+    unsigned directory = 16;
+    for (const auto& [name, data] : entries) {
+        std::memcpy(pak.data() + directory + 4, name.data(), name.size());
+        word(pak, directory + 36, pak.size());
+        word(pak, directory + 40, data.size());
+        pak.insert(pak.end(), data.begin(), data.end());
+        directory += 44;
+    }
+    std::filesystem::create_directory("/fixture");
+    std::ofstream out("/fixture/ck-gal.pak", std::ios::binary);
+    out.write(reinterpret_cast<const char*>(pak.data()), pak.size());
+    out.close(); require(bool(out), "fixture archive write");
+    compat::install_resource_mount(p, compat::local_resource_mount("/fixture"));
+}
+void seedVm(wr::Process& p, U32 marker) {
+    const auto vm = p.allocate_bytes(scriptSize);
+    p.memory.store(vmPtr, vm, 32);
+    p.memory.store(vm + 4, 20, 32); p.memory.store(vm + 8, 1, 32);
+    p.memory.store(vm + 0x40c, 20, 32); p.memory.store(vm + 0x80c, 1, 32);
+    p.memory.store(vm + 0x8cac, marker == 29 ? 28 : 20, 32);
+    put(p.memory, vm + 0xcef8, "1001");
+    put(p.memory, vm + 0xcf3c, "ck-gal");
+}
+void writeSlot(wr::Process& p, U32 slot, U32 marker) {
+    seedVm(p, marker);
+    p.memory.store(testedVar, marker, 32);
+    p.memory.store(0x4be4cc, 0x4000 + marker, 32);
+    p.memory.copy_in(0xa61a98, thumbnail(marker));
+    p.callback(0x424400, std::array<U32, 1>{slot}, false);
+}
+void readSlot(wr::Process& p, U32 slot, const char* name, U32 marker) {
+    auto& ram = p.memory;
+    require(p.callback(0x4234c0, std::array<U32, 6>{slot,0,0,0,0,0}, false) == 1,
+            "AOT preview reader did not find the slot");
+    require(ram.load(header, 32) == 2, "wrong manual-save format");
+    auto actual = thumbnail(0);
+    ram.copy_out(preview, actual);
+    require(actual == thumbnail(marker), "AOT preview differs from source pixels");
+    const auto path = p.put_string(std::string("C:\\WinRecomp\\") + name);
+    const auto handle = kernel(p, "CreateFileA", {path,0x80000000,7,0,3,128,0});
+    require(handle != 0xffffffffu, "slot failed to reopen");
+    const auto count = kernel(p, "GetFileSize", {handle,0});
+    require(kernel(p, "CloseHandle", {handle}) == 1 && count > filePrefix + scriptBytes &&
+            count < filePrefix + scriptBytes + 4096, "script trailer not written");
+    const auto data = p.allocate_bytes(count);
+    require(p.callback(0x44c4c0, std::array<U32, 3>{path,data,count}, false) == count,
+            "AOT file reader failed to read a complete save");
+    require(ram.load(data + (0xa5f660 - header) + 0x110c, 32) == 0x4000 + marker,
+            "saved scene field differs");
+    require(ram.load(data + filePrefix, 32) == 0x30302e31 &&
+            ram.load(data + filePrefix + 8, 32) == scriptBytes, "wrong saved VM record");
+    const auto variableData = data + filePrefix + scriptBytes;
+    require(ram.load(variableData, 32) == count - filePrefix - scriptBytes, "incomplete variable bank");
+    ram.store(testedVar, 0xc001d00d, 32);
+    ram.store(0x4be4cc, 0, 32);
+    // The game's load command reads the preview and the scene block, then
+    // rebuilds the VM from its script archive and restores typed variables.
+    p.callback(0x4244b0, std::array<U32, 2>{slot, 0}, false);
+    require(ram.load(testedVar, 32) == marker && ram.load(0x4be4cc, 32) == 0x4000 + marker,
+            "complete AOT restore lost saved state");
+    const auto vm = ram.load(vmPtr, 32);
+    require(vm && p.read_string(vm + 0xcef8, 64) == "1001" &&
+            ram.load(vm + 0x8cac, 32) == (marker == 29 ? 28u : 20u),
+            "AOT restore did not resume the selected script position");
+}
+void setting(wr::Process& p, const char* filename, const char* key, unsigned expected, bool write) {
+    const auto section = p.put_string("DEFAULT"), setting = p.put_string(key), file = p.put_string(filename);
+    if (write) require(kernel(p,"WritePrivateProfileStringA",{section,setting,p.put_string(std::to_string(expected)),file}) == 1,
+                       "profile write failed");
+    require(kernel(p,"GetPrivateProfileIntA",{section,setting,9876,file}) == expected,
+            "profile value differs");
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        const auto phase = argc == 2 ? std::string(argv[1]) : "";
+        require(phase == "write" || phase == "update" || phase == "read", "unknown phase");
+        wa2::web::mount_game_files();
+        wr::ProcessOptions options;
+        options.data_root = "/saves/wa2-main";
+        options.allow_file_write = true;
+        std::filesystem::create_directories(options.data_root);
+        wa2::aot::Runtime runtime(options);
+        auto& p = runtime.process();
+        p.state().mutable_files = compat::save_files(compat::local_files(options.data_root), false,
+            wa2::aot::traced_save_read_scope(p), wa2::aot::save_index_read_ahead(p),
+            wa2::aot::save_list_metadata_read(p), wa2::aot::save_page_preview_read_ahead(p));
+        const auto image = wa2::aot::initial_image();
+        attachScript(p, image);
+        runtime.load(image);
+        // The game startup normally initializes the CRT process heap and
+        // thread-local locale before any save/restore method does formatting.
+        require(p.callback(0x485d54, std::array<U32, 1>{1}, false) != 0, "CRT heap initialization failed");
+        require(p.callback(0x47bbc8, {}, false) != 0, "CRT thread initialization failed");
+        put(p.memory, 0xa39d28, "C:\\WinRecomp");
+        put(p.memory, 0x4d2d3c, "Synthetic save slot");
+        scriptVariables(p);
+        // The four voice channels are idle until a sound device owns a voice.
+        for (unsigned n = 0; n < 4; ++n) p.memory.store(0xa390c8 + 0x38 * n, 0xffffffffu, 32);
+        if (phase != "write") {
+            readSlot(p, 17, "save_17.sav", phase == "update" ? 41 : 83);
+            readSlot(p, 0xffffffffu, "save_Q.sav", 29);
+            setting(p,"System.ini","bgm_vol",phase == "update" ? 52 : 21,false);
+            setting(p,"System.ini","se_vol",37,false);
+            setting(p,"D3D.ini","width",1280,false);
+        }
+        if (phase == "write") {
+            writeSlot(p, 17, 41);
+            writeSlot(p, 0xffffffffu, 29);
+            setting(p,"System.ini","se_vol",37,true);
+            setting(p,"System.ini","bgm_vol",52,true);
+            setting(p,"D3D.ini","width",1280,true);
+        } else if (phase == "update") {
+            writeSlot(p, 17, 83);
+            setting(p,"System.ini","bgm_vol",21,true);
+        }
+        MAIN_THREAD_EM_ASM({ Module['wa2SaveTest'](null); });
+        return 0;
+    } catch (const std::exception& error) {
+        MAIN_THREAD_EM_ASM({ Module['wa2SaveTest'](UTF8ToString($0)); }, error.what());
+        return 1;
+    }
+}
