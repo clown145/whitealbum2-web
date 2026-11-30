@@ -97,24 +97,38 @@ export class OpfsRangeCache {
       : Promise.resolve(null);
   }
 
-  // Return the first available intersection with [start, end). The caller
-  // fetches any gap before it. Hold a lock through corrupt record removal.
   async find(identity, start, end, signal) {
+    return (await this.#ranges(identity, start, end, signal, true))[0] ?? null;
+  }
+
+  findAll(identity, start, end, signal) {
+    return this.#ranges(identity, start, end, signal, false);
+  }
+
+  // Enumerate the directory once per planned window, even for data saved by
+  // older builds that persisted one file for every decoder read.
+  async #ranges(identity, start, end, signal, firstOnly) {
     const directory = await this.#directory;
-    if (!directory || end <= start) return null;
+    if (!directory || end <= start) return [];
     const key = await objectKey(identity);
     return this.#locks.request(directoryName, { mode: 'exclusive', ...(signal && { signal }) }, async () => {
       const entries = (await listRanges(directory, signal)).filter(entry =>
         entry.key === key && entry.start < end && entry.end > start);
       entries.sort((a, b) => Math.max(start, a.start) - Math.max(start, b.start) || b.end - a.end);
+      const hits = [];
+      let cursor = start;
       for (const entry of entries) {
+        if (entry.end <= cursor) continue;
         signal?.throwIfAborted();
-        const from = Math.max(start, entry.start);
+        const from = Math.max(cursor, entry.start);
         const bytes = await verifiedBytes(directory, entry, from, Math.min(end, entry.end));
-        if (bytes) return { start: from, bytes };
-        await directory.removeEntry(entry.name);
+        if (bytes) {
+          hits.push({ start: from, bytes });
+          cursor = from + bytes.length;
+          if (firstOnly || cursor === end) break;
+        } else await directory.removeEntry(entry.name);
       }
-      return null;
+      return hits;
     });
   }
 
@@ -126,11 +140,14 @@ export class OpfsRangeCache {
     const end = start + bytes.length;
     await this.#locks.request(directoryName, { mode: 'exclusive', ...(signal && { signal }) }, async () => {
       const entries = [];
+      const superseded = [];
       // Another tab may have populated this interval while we fetched.
       for (const entry of await listRanges(directory, signal)) {
         if (entry.key === key && entry.start <= start && entry.end >= end) {
           if (await verifiedBytes(directory, entry, start, end)) return;
           await directory.removeEntry(entry.name);
+        } else if (key === entry.key && start <= entry.start && end >= entry.end) {
+          superseded.push(entry.name);
         } else {
           entries.push(entry);
         }
@@ -159,6 +176,7 @@ export class OpfsRangeCache {
         await directory.removeEntry(name).catch(() => {});
         throw error;
       }
+      for (const old of superseded) await directory.removeEntry(old).catch(() => {});
     });
   }
 }

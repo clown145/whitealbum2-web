@@ -26,7 +26,8 @@ try {
                 const { predictStory } = await import('/story-prediction.mjs');
                 const url = new URL('/local/manifest.json', location.href);
                 const manifest = await (await fetch(url)).json();
-                const store = new RemotePakStore(manifest, { baseUrl: url.href, persistentCache: new OpfsRangeCache() });
+                const store = new RemotePakStore(manifest, { baseUrl: url.href, persistentCache: new OpfsRangeCache(),
+                    maxRangeBytes: 8 * 1024 * 1024, archiveReadAhead: true, audioReadAhead: true });
                 const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store));
                 const planner = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);
                 window.fixture = { store, resolver, planner, predictStory };

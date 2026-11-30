@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace wa2::audio {
@@ -32,7 +33,20 @@ struct Notification {
     std::function<void()> signal;
 };
 class Buffer {
-    struct Samples {std::mutex mutex;std::vector<std::uint8_t> bytes;};
+    using Ranges=std::vector<std::pair<std::uint32_t,std::uint32_t>>;
+    struct RefillCursor {
+        Ranges uploaded,fresh;
+        bool replace_on_upload{};
+    };
+    struct Samples {
+        std::mutex mutex;
+        std::vector<std::uint8_t> bytes;
+        // DirectSound duplicates share committed samples, but consume them
+        // with separate cursors. Only a guard-enabled output tracks uploads.
+        bool track_uploads{};
+        Ranges uploaded;
+        std::vector<std::weak_ptr<RefillCursor>> refill_cursors;
+    };
     mutable std::mutex mutex_;
     std::shared_ptr<Samples> samples_;
     Format format_;
@@ -40,7 +54,8 @@ class Buffer {
     double frame_{};
     int volume_{},pan_{};
     float left_{1},right_{1};
-    bool playing_{},looping_{};
+    bool playing_{},looping_{},guarded_{};
+    std::shared_ptr<RefillCursor> refill_;
     std::vector<Notification> notifications_;
     Buffer(Format,std::shared_ptr<Samples>);
     void update_gain();
@@ -58,18 +73,23 @@ public:
     bool volume(int hundredths_db);
     bool pan(int hundredths_db);
     bool frequency(std::uint32_t hz); // zero restores the source rate
-    bool notifications(std::vector<Notification>);
+    bool notifications(std::vector<Notification>,bool refill_ring=false);
+    bool guards_streamed_loop() const;
     // Edits are serialized with rendering, and never need a third PCM copy.
     // Callback spans may not escape the call.
     void read(std::uint32_t offset,std::span<std::uint8_t> destination) const;
+    void inspect(std::uint32_t offset,std::uint32_t bytes,const std::function<void(std::span<const std::uint8_t>)>&) const;
     void edit(std::uint32_t offset,std::uint32_t bytes,const std::function<void(std::span<std::uint8_t>)>&);
 };
 class Mixer {
     mutable std::mutex mutex_;
     std::vector<std::weak_ptr<Buffer>> buffers_;
     std::vector<std::weak_ptr<PcmStream>> streams_;
-    bool paused_{};
+    bool paused_{},guard_streamed_loops_{};
 public:
+    // Configure before creating guest buffers. Ordinary static loops and
+    // buffers without a refill notification contract keep looping normally.
+    void guard_streamed_loops(bool enabled);
     std::shared_ptr<Buffer> create(Format,std::uint32_t bytes);
     std::shared_ptr<Buffer> duplicate(const std::shared_ptr<Buffer>&);
     std::shared_ptr<PcmStream> create_stream(unsigned rate,unsigned channels,std::size_t capacity_frames=16384);

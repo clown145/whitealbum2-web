@@ -20,7 +20,7 @@ struct SdlAudio::Impl {
     std::uint64_t closedCallbacks{}, closedFrames{};
     std::string error;
 
-    explicit Impl(audio::Mixer& value) : mixer(value) {}
+    explicit Impl(audio::Mixer& value) : mixer(value) { mixer.guard_streamed_loops(true); }
 
     AudioStatus status(bool finalize = false) const {
         double values[3]{};

@@ -127,6 +127,13 @@ test('movie probes and seeks are exact, sequential reads reuse a bounded window 
         [400 * KiB, 416 * KiB], [416 * KiB, movieBytes.length]]);
 });
 
+test('a short movie delivers its first packets before fetching the remaining clip', async () => {
+    const {read, requests} = movieFixture({maxRangeBytes: 8 * 1024 * KiB});
+    await read(0, 16 * KiB);
+    await read(16 * KiB, 16 * KiB);
+    assert.deepEqual(requests, [[0, 16 * KiB], [16 * KiB, 272 * KiB]]);
+});
+
 test('movie read-ahead is opt-in and leaves archive reads and small probes exact', async () => {
     for (const fixture of [movieFixture({ movieReadAhead: false }), movieFixture({ name: 'IC/script.pak' }),
         movieFixture({ maxCacheBytes: 0 })]) {
@@ -308,4 +315,85 @@ test('a speculative network timeout remains distinguishable from foreground pree
         })
     });
     await assert.rejects(store.readAhead(path, 0, 4), { name:'TimeoutError' });
+});
+
+test('a long movie grows past probe size despite repeated 1023-byte stdio overlaps', async () => {
+    const size = 24 * 1024 * KiB;
+    const file = { path: 'mv025.pak', url: 'https://example.test/movie', size, etag };
+    const ranges = [];
+    const store = new RemotePakStore({version:1, files:[file]}, {movieReadAhead:true, maxRangeBytes:8 * 1024 * KiB,
+        fetch: async (_, options) => {
+            const [start, end] = rangeRequest(options);
+            ranges.push([start, end]);
+            return new Response(new Uint8Array(end-start), {status:206, headers:{
+                ETag:etag, 'Content-Range': 'bytes ' + start + '-' + (end-1) + '/' + size }});
+        },
+    });
+    for (let at = 0; at < size; at += 32768) {
+        await store.read(file.path, at, 32767);
+        await store.read(file.path, at + 32767, Math.min(1024, size - at - 32767));
+    }
+    store.stopMediaReadAhead();
+    assert.ok(ranges.length <= 10, 'full 24 MiB movie should need at most ten ranges: ' + ranges.length);
+    assert.ok(ranges.every(([lo, hi]) => hi-lo <= 4 * 1024 * KiB));
+    assert.equal(ranges.reduce((total,[lo,hi]) => total+hi-lo, 0), size);
+});
+
+test('a small header read joins a resolved resource hint while other assets can load', async () => {
+    const size = 768 * KiB;
+    const files = ['portrait.tga','sound.wav'].map(path => ({path, size, etag, url:'https://example.test/' + path}));
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const calls = [];
+    const store = new RemotePakStore({version:1, files}, {fetch: async (url, options) => {
+        const [start, end] = rangeRequest(options);
+        calls.push([url, start, end]);
+        if (options.priority) { started.resolve(); await release.promise; }
+        options.signal.throwIfAborted();
+        return new Response(new Uint8Array(end-start), {status:206, headers:{
+            ETag:etag, 'Content-Range':'bytes ' + start + '-' + (end-1) + '/' + size }});
+    }});
+    const hint = store.readAhead(files[0].path, 0, size, undefined, true, true);
+    await started.promise;
+    await store.read(files[1].path, 20, 4);
+    const demand = store.read(files[0].path, 0, 7);
+    release.resolve();
+    await Promise.all([demand, hint]);
+    assert.deepEqual(calls.map(([,lo,hi]) => [lo,hi]), [[0,size], [20,24]]);
+});
+
+test('three missing bytes around two large verified islands cost only three bytes', async () => {
+    const size = 8 * 1024 * KiB;
+    const file = { path:'grp/art.tga', size, etag, url:'https://example.test/art' };
+    const data = new Uint8Array(size).fill(42);
+    const middle = size / 2;
+    const calls = [];
+    const persistentCache = { async findAll() {
+        return [[1,middle], [middle+1,size-1]].map(([start,end]) => ({start, bytes:data.subarray(start,end)}));
+    }, async put() {} };
+    const store = new RemotePakStore({version:1,files:[file]}, {archiveReadAhead:true, maxRangeBytes:size,
+        persistentCache, fetch: async (_, options) => {
+            const [start,end] = rangeRequest(options);
+            calls.push([start,end]);
+            return new Response(data.subarray(start,end), {status:206, headers:{
+                ETag:etag, 'Content-Range':'bytes ' + start + '-' + (end-1) + '/' + size }});
+        }});
+    assert.deepEqual(await store.read(file.path,0,4),data.subarray(0,4));
+    assert.deepEqual(calls,[[0,1],[middle,middle+1],[size-1,size]]);
+    assert.equal(store.stats().networkBytes,3);
+});
+
+test('a slow range making progress does not restart on its original request deadline', async () => {
+    const store = new RemotePakStore(manifest, { timeoutMs:100, fetch: async (_, { signal }) => {
+        let at = 0, interval;
+        const body = new ReadableStream({ start(controller) {
+            signal.addEventListener('abort', () => { clearInterval(interval); controller.error(signal.reason); });
+            interval = setInterval(() => {
+                controller.enqueue(bytes.subarray(at,++at));
+                if (at === 8) { clearInterval(interval); controller.close(); }
+            }, 20);
+        } });
+        return partial(0,8,{},body);
+    }});
+    assert.deepEqual(await store.read(path,0,8), bytes.subarray(0,8));
+    assert.equal(store.prefetchStats().fetchAttempts,1);
 });

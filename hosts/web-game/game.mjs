@@ -185,7 +185,7 @@ launcher.addEventListener('submit', async event => {
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
         store = new RemotePakStore(manifest, { persistentCache: new OpfsRangeCache(),
-            movieReadAhead: true, bgmReadAhead: true, archiveReadAhead: true });
+            maxRangeBytes: 8 * 1024 * 1024, movieReadAhead: true, audioReadAhead: true, archiveReadAhead: true });
         try {
             const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: language.value });
             prefetch = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);

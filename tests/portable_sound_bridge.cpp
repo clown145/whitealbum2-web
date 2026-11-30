@@ -27,7 +27,7 @@ int main(int argc,char** argv){try{
     for(bool linear:{false,true}){auto counts=std::make_shared<Counts>();{
         ProcessOptions options;options.prefer_linear_memory=linear;Process p(FunctionExecutor{[](Cpu&,Memory&){return false;}},options);
         wa2::platform::compat::install_scheduler(p);MemoryOutput* output{};
-        install_wa2_audio(p,[&](wa2::audio::Mixer& mixer){auto result=std::make_unique<MemoryOutput>(mixer,counts);output=result.get();return result;});p.load(fixture_image());
+        install_wa2_audio(p,[&](wa2::audio::Mixer& mixer){mixer.guard_streamed_loops(true);auto result=std::make_unique<MemoryOutput>(mixer,counts);output=result.get();return result;});p.load(fixture_image());
         const auto work=p.allocate_bytes(4096);auto& m=p.memory;
         auto kernel=[&](const char* name,std::initializer_list<U32> args){const auto target=p.resolve("kernel32.dll",name);CHECK(target);return p.callback(target,{args.begin(),args.size()});};
         auto method=[&](U32 object,unsigned slot,std::initializer_list<U32> args){std::vector<U32> parameters{object};parameters.insert(parameters.end(),args.begin(),args.end());const auto target=m.load(m.load(object,32)+slot*4,32);return p.callback(target,parameters);};
@@ -35,7 +35,7 @@ int main(int argc,char** argv){try{
         const auto format=work+128,descriptor=work+64;
         for(auto [offset,value,bits]:{std::tuple{0u,1u,16u},{2u,1u,16u},{4u,48000u,32u},{8u,96000u,32u},{12u,2u,16u},{14u,16u,16u},{16u,0u,16u}})m.store(format+offset,value,bits);
         m.store(descriptor,36,32);m.store(descriptor+4,0x1e0,32);m.store(descriptor+8,16,32);m.store(descriptor+16,format,32);
-        CHECK(method(device,3,{descriptor,work+4,0})==0);const auto buffer=m.load(work+4,32);CHECK(buffer);
+        CHECK(method(device,3,{descriptor,work+4,0})==0);auto buffer=m.load(work+4,32);CHECK(buffer);
         auto upload=[&](unsigned offset,std::initializer_list<int> values){const auto size=U32(values.size()*2);
             CHECK(method(buffer,11,{offset,size,work+256,work+260,work+264,work+268,0})==0);
             const auto first=m.load(work+256,32),first_bytes=m.load(work+260,32),second=m.load(work+264,32),second_bytes=m.load(work+268,32);CHECK(first_bytes+second_bytes==size);
@@ -57,10 +57,76 @@ int main(int argc,char** argv){try{
         CHECK(method(buffer,18,{})==0 && kernel("WaitForSingleObject",{stopped,0})==0);
         CHECK(method(device,5,{buffer,work+12})==0);const auto duplicate=m.load(work+12,32);CHECK(duplicate);
         CHECK(method(duplicate,12,{0,0,1})==0);same_samples(output->render(2),{15000,16000});CHECK(method(duplicate,2,{})==0);
-        CHECK(method(buffer,2,{})==0 && method(notify,2,{})==0 && method(device,2,{})==0);
+        CHECK(method(buffer,2,{})==0 && method(notify,2,{})==0);
+        CHECK(method(device,3,{descriptor,work+4,0})==0);buffer=m.load(work+4,32);
+        CHECK(method(buffer,0,{work+320,work+8})==0);const auto ring_notify=m.load(work+8,32);
+        const auto second_event=kernel("CreateEventA",{0,0,0,0});CHECK(second_event);
+        m.store(work+352,0,32);m.store(work+356,event,32);
+        m.store(work+360,8,32);m.store(work+364,second_event,32);
+        m.store(work+368,0xffffffff,32);m.store(work+372,stopped,32);
+        upload(0,{100,200,300,400});
+        CHECK(method(ring_notify,3,{3,work+352})==0 && method(buffer,12,{0,0,1})==0);
+        same_samples(output->render(6),{100,200,300,400,0,0});
+        CHECK(method(buffer,4,{work+384,0})==0 && m.load(work+384,32)==8);
+        CHECK(kernel("WaitForSingleObject",{event,0})==0);
+        // Lock may remain pending while the guest decoder waits for input.
+        // Its staging copy alone must neither advance the cursor nor signal events.
+        CHECK(method(buffer,11,{8,8,work+256,work+260,work+264,work+268,0})==0);
+        const auto staged=m.load(work+256,32);
+        for(unsigned i=0;i<4;++i)m.store(staged+2*i,500+100*i,16);
+        same_samples(output->render(6),{0,0,0,0,0,0});
+        CHECK(method(buffer,4,{work+384,0})==0 && m.load(work+384,32)==8);
+        CHECK(kernel("WaitForSingleObject",{second_event,0})==258);
+        CHECK(method(buffer,19,{staged,8,0,0})==0);
+        same_samples(output->render(6),{500,600,700,800,0,0});
+        CHECK(kernel("WaitForSingleObject",{second_event,0})==0);
+        CHECK(method(buffer,12,{0,0,1})==0);same_samples(output->render(2),{0,0});
+        upload(0,{900,1000});same_samples(output->render(4),{900,1000,0,0});
+        CHECK(method(buffer,18,{})==0 && method(buffer,13,{0})==0);
+        upload(0,{1100,1200,1300,1400});
+        CHECK(method(ring_notify,3,{3,work+352})==0 && method(buffer,12,{0,0,1})==0);
+        same_samples(output->render(8),{1100,1200,1300,1400,0,0,0,0});
+        upload(8,{1500,1600,1700,1800});
+        same_samples(output->render(4),{1500,1600,1700,1800});
+        CHECK(method(buffer,18,{})==0 && method(buffer,13,{0})==0 && method(buffer,12,{0,0,1})==0);
+        same_samples(output->render(8),{1100,1200,1300,1400,1500,1600,1700,1800});
+        CHECK(method(buffer,18,{})==0 && method(buffer,2,{})==0 && method(ring_notify,2,{})==0);
+        // Dispatch only the COM thunk, with a synthetic return-address stack.
+        // Neither original instructions nor the meter itself are executed.
+        auto meter_call=[&](unsigned slot,U32 site,std::initializer_list<U32> args){
+            const auto saved=p.cpu;
+            p.cpu.r[ESP]=work+512;
+            m.store(work+512,site,32);m.store(work+516,buffer,32);
+            unsigned n=0;for(auto arg:args)m.store(work+520+4*n++,arg,32);
+            p.cpu.eip=m.load(m.load(buffer,32)+slot*4,32);
+            CHECK(p.dispatch_api() && p.cpu.eip==site && p.cpu.r[EAX]==0);
+            p.cpu=saved;
+        };
+        m.store(descriptor+8,2048,32);
+        CHECK(method(device,3,{descriptor,work+4,0})==0);buffer=m.load(work+4,32);
+        CHECK(method(buffer,0,{work+320,work+8})==0);const auto meter_notify=m.load(work+8,32);
+        m.store(work+352,102,32);m.store(work+360,1126,32);
+        upload(0,{100});
+        CHECK(method(meter_notify,3,{3,work+352})==0 && method(buffer,12,{0,0,1})==0);
+        same_samples(output->render(2),{100,0});
+        const auto saved_identity=p.input_sha256;
+        p.input_sha256="246a263b965147a274fa59cdd7a72f6be10ba063d8cf4e61e74baefb56f29327";
+        meter_call(11,0x46088b,{1536,1024,work+256,work+260,work+264,work+268,0});
+        CHECK(m.load(work+260,32)==512 && m.load(work+268,32)==512);
+        meter_call(19,0x4608dd,{m.load(work+256,32),512,m.load(work+264,32),512});
+        same_samples(output->render(2),{0,0});
+        CHECK(method(buffer,4,{work+384,0})==0 && m.load(work+384,32)==2);
+        // Identical PCM explicitly unlocked by a normal caller is fresh.
+        CHECK(method(buffer,11,{1536,1024,work+256,work+260,work+264,work+268,0})==0);
+        CHECK(method(buffer,19,{m.load(work+256,32),512,m.load(work+264,32),512})==0);
+        same_samples(output->render(2),{0,0});
+        CHECK(method(buffer,4,{work+384,0})==0 && m.load(work+384,32)==6);
+        p.input_sha256=saved_identity;
+        CHECK(method(buffer,18,{})==0 && method(buffer,2,{})==0 && method(meter_notify,2,{})==0 && method(device,2,{})==0);
+        CHECK(kernel("CloseHandle",{second_event})==1);
         CHECK(kernel("CloseHandle",{event})==1 && kernel("CloseHandle",{stopped})==1);
         const auto report=p.state().reports.at("directsound")();CHECK(report.find("\"mixer_live_buffers\":0")!=report.npos && report.find("\"staging_bytes\":0")!=report.npos && report.find("\"live_objects\":0")!=report.npos);
-        CHECK(counts->opens==1 && counts->renders==5 && p.executed_instructions==0);++checked;
+        CHECK(counts->opens==1 && counts->renders==16 && p.executed_instructions==0);++checked;
     }CHECK(counts->closes==1);}
     std::ofstream report(argv[1]);report<<"{\"schema\":\"wa2.shared-sound-bridge.v1\",\"memory_backends\":"<<checked<<",\"streaming_halves_and_repeated_play\":true,\"wrapped_upload_and_duplicate_storage\":true,\"portable_event_notifications\":true,\"buffers_and_staging_released\":true,\"audio_hardware_opened\":false,\"sdl_dummy_device_opened\":false,\"instruction_step_calls\":0,\"source_executable_opened\":false,\"screen_access\":false,\"game_launched\":false,\"passed\":true}\n";
     std::cout<<"PASS shared sound bridge: streamed halves, cursor, wrapped locks, notifications and release with memory output only.\n";return 0;

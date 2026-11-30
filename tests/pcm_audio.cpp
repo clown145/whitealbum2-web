@@ -49,6 +49,74 @@ int main(int argc,char** argv){try{
         const std::array<float,8> expected{0,.25,.5,.25,0,-.25,-.5,-.25};for(unsigned n=0;n<8;++n){near(out[n*2],expected[n]);near(out[n*2+1],expected[n]);}
         CHECK(b->position().play==0);CHECK(b->frequency(48000));mixer.render(std::span(out).first(4),48000);CHECK(b->position().play==4);cases+=2;
     }
+    {
+        // A streamed voice can run dry while a normal loop continues. No
+        // PCM preceding a network stall may reappear until it is uploaded.
+        Mixer mixer;mixer.guard_streamed_loops(true);
+        auto ring=mixer.create({24000,1,Encoding::signed16},8);
+        auto effect=mixer.create({48000,1,Encoding::signed16},2);
+        effect->edit(0,2,[](auto bytes){bytes[1]=0x10;});effect->play(true);
+        unsigned fresh_events=0;
+        CHECK(ring->notifications({{0,[&]{++fresh_events;}},{4,[&]{++fresh_events;}}},true));
+        ring->play(true);
+        auto check=[&](std::initializer_list<float> expected){
+            std::vector<float> out(expected.size()*2);mixer.render(out,48000);unsigned i=0;
+            for(const auto sample:expected){near(out[i++],sample+.125f);near(out[i++],sample+.125f);}
+        };
+        check({0,0,0});CHECK(ring->position().play==0 && fresh_events==0);
+        // One quarter of the ring, in two separate byte writes.
+        ring->edit(0,1,[](auto b){b[0]=0;});check({0,0});CHECK(ring->position().play==0);
+        ring->edit(1,1,[](auto b){b[0]=0x20;});
+        check({.25,.25,0,0});CHECK(ring->position().play==2 && fresh_events==1);
+        ring->edit(2,4,[](auto b){b[1]=0x40;b[3]=0x60;});
+        check({.5,.625,.75,.75,0});CHECK(ring->position().play==6 && fresh_events==2);
+        ring->edit(6,2,[](auto b){b[1]=0x30;});
+        ring->edit(0,2,[](auto b){b[1]=0x50;});
+        check({.375,.5,.625,.625,0,0});CHECK(ring->position().play==2 && fresh_events==3);
+        // Explicit replay/reposition re-arms existing PCM. Faster playback
+        // consumes skipped source frames, including a full loop at one step.
+        CHECK(ring->seek(0) && ring->frequency(192000));
+        check({.625,0,0});CHECK(ring->position().play==0);
+        ring->play(true);check({0,0});ring->stop();ring->play(true);check({.625,0});
+        cases+=7;
+    }
+    {
+        Mixer mixer;mixer.guard_streamed_loops(true);
+        auto ring=mixer.create({48000,2,Encoding::signed16},16);
+        auto copy=mixer.duplicate(ring);
+        fill(*copy,0,2,0);
+        CHECK(ring->notifications({},true) && copy->notifications({},true));
+        ring->play(true);
+        std::array<float,4> out{};
+        mixer.render(out,48000);near(out[0],value(0)/32768.f);
+        // The second voice starts at zero after the first voice is depleted.
+        copy->play(true);mixer.render(out,48000);near(out[0],value(0)/32768.f);
+        CHECK(ring->position().play==8 && copy->position().play==8);
+        ring->volume(-10000);
+        fill(*ring,2,2,1000);mixer.render(out,48000);near(out[0],value(1000)/32768.f);
+        fill(*copy,0,2,2000);mixer.render(out,48000);near(out[0],value(2000)/32768.f);
+        mixer.render(out,48000);for(auto sample:out)near(sample,0);++cases;
+    }
+    {
+        Mixer mixer;mixer.guard_streamed_loops(true);
+        auto ring=mixer.create({48000,2,Encoding::signed16},16);
+        auto writer=mixer.duplicate(ring);
+        auto check=[&](std::initializer_list<int> expected){
+            std::vector<float> out(expected.size()*2);mixer.render(out,48000);unsigned i=0;
+            for(const int sample:expected){near(out[i++],sample/32768.f);near(out[i++],sample/32768.f);}
+        };
+        fill(*writer,0,4,1);CHECK(ring->notifications({},true));ring->play(true);
+        check({value(1),value(2),value(3),value(4)});
+        ring->stop();CHECK(ring->seek(0));fill(*writer,0,2,100);
+        CHECK(ring->notifications({},true));ring->play(true);
+        check({value(100),value(101),0,0});
+        // A deliberate replay includes only PCM uploaded for this recording.
+        ring->stop();CHECK(ring->seek(0));ring->play(true);
+        check({value(100),value(101),0,0});
+        fill(*writer,2,2,102);check({value(102),value(103),0,0});
+        ring->stop();CHECK(ring->seek(0) && ring->notifications({},true));ring->play(true);
+        check({value(100),value(101),value(102),value(103)});++cases;
+    }
     for(const auto encoding:{Encoding::unsigned8,Encoding::signed16,Encoding::signed24,Encoding::signed32,Encoding::float32}){
         Mixer mixer;Format format{48000,1,encoding};auto b=mixer.create(format,format.frame_bytes()*4);
         b->edit(0,b->bytes(),[&](auto out){

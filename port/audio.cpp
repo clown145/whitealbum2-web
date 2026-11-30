@@ -34,7 +34,7 @@ std::optional<Wave> wave_format(Process& p,U32 at){
     if(!value.format.valid() || align!=value.format.frame_bytes() || std::uint64_t(align)*rate!=average)return {};return value;
 }
 std::vector<std::uint8_t> default_format(){return {1,0,2,0,0x80,0xbb,0,0,0,0xee,2,0,4,0,16,0,0,0};}
-struct Lock {U32 first_guest{},second_guest{},first_size{},second_size{},offset{},flags{};std::uint64_t started{};};
+struct Lock {U32 first_guest{},second_guest{},first_size{},second_size{},offset{},flags{};std::uint64_t started{};bool level_probe{};};
 struct Buffer {
     Process& p;std::shared_ptr<wa2::audio::Buffer> pcm;
     std::vector<std::uint8_t> format;
@@ -117,9 +117,16 @@ class Sound {
         // The accepted range comes from the actual buffer, not a smaller
         // arbitrary transfer cap. Reuse one staging region until release.
         if(total>b.staging_capacity){b.reserve_staging(total);++staging_growths;}
-        if(first){b.pcm->edit(offset,first,[&](auto data){p.memory.copy_in(b.staging,data);});}
-        if(second){b.pcm->edit(0,second,[&](auto data){p.memory.copy_in(b.staging+first,data);});}
+        if(first){b.pcm->inspect(offset,first,[&](auto data){p.memory.copy_in(b.staging,data);});}
+        if(second){b.pcm->inspect(0,second,[&](auto data){p.memory.copy_in(b.staging+first,data);});}
         Lock value{first?b.staging:0,second?b.staging+first:0,first,second,offset,a[7],clock_ms()};
+        // The main profile's level meter copies 1024 bytes from the returned
+        // staging spans to its own stack. It calls Unlock unchanged. Only
+        // this known pair is a read; equal PCM in a normal upload is valid.
+        value.level_probe=bytes==1024 && a[7]==0 && !p.recent_transfers.empty()
+            && p.recent_transfers.back().return_address==0x46088b
+            && p.input_sha256=="246a263b965147a274fa59cdd7a72f6be10ba063d8cf4e61e74baefb56f29327"
+            && b.pcm->guards_streamed_loop();
         p.memory.store(a[3],value.first_guest,32);p.memory.store(a[4],first,32);if(a[5])p.memory.store(a[5],value.second_guest,32);if(a[6])p.memory.store(a[6],second,32);
         b.lock=value;largest_lock=std::max<std::uint64_t>(largest_lock,total);return abi::success;
     }
@@ -127,6 +134,11 @@ class Sound {
         auto& b=*o.identity->buffer;if(!b.lock)return abi::invalid_call;const auto value=*b.lock;
         if(a[1]!=value.first_guest || a[3]!=value.second_guest || a[2]>value.first_size || a[4]>value.second_size)return abi::invalid_parameter;
         p.memory.check(a[1],a[2],Memory::Read);p.memory.check(a[3],a[4],Memory::Read);
+        if(value.level_probe && !p.recent_transfers.empty() && p.recent_transfers.back().return_address==0x4608dd
+                && a[2]==value.first_size && a[4]==value.second_size){
+            b.lock.reset();
+            return abi::success;
+        }
         std::uint64_t hash=14695981039346656037ull;
         const auto upload=[&](U32 offset,U32 guest,U32 bytes){if(bytes)b.pcm->edit(offset,bytes,[&](auto data){p.memory.copy_out(guest,data);for(std::size_t n=0;n<data.size();n+=64){hash^=data[n];hash*=1099511628211ull;}});};
         upload(value.offset,a[1],a[2]);upload(0,a[3],a[4]);b.lock.reset();++uploads;
@@ -171,7 +183,18 @@ class Sound {
             if(a[1]>256)return abi::invalid_parameter;std::vector<wa2::audio::Notification> notifications;
             for(U32 n=0;n<a[1];++n){const auto row=read<std::array<U32,2>>(p,a[2]+n*8);const auto it=p.state().events.find(row[1]);if(it==p.state().events.end() || !it->second->signal)return abi::invalid_parameter;
                 std::weak_ptr<Win32State::NativeEvent> event=it->second;notifications.push_back({row[0],[event]{if(const auto value=event.lock())value->signal();}});}
-            return o.identity->buffer->pcm->notifications(std::move(notifications))?abi::success:abi::invalid_parameter;
+            // The decoder thread at 0x45e8b0 refills the opposite bank when
+            // these events fire. The original 0x460e92 registration computes
+            // offsets from the half size using the two float constants below.
+            // Static effects can have identical DSBCAPS, but use no refill
+            // events (including the stopped-only registration at 0x460a19).
+            auto& pcm=*o.identity->buffer->pcm;
+            const double half=float(pcm.bytes()/2);
+            const bool refill_ring=notifications.size()==3 && pcm.bytes()%2==0
+                && notifications[0].offset==U32(half*double(0.1f))
+                && notifications[1].offset==U32(half*double(1.1f))
+                && notifications[2].offset==wa2::audio::Notification::stopped;
+            return pcm.notifications(std::move(notifications),refill_ring)?abi::success:abi::invalid_parameter;
         }
         return abi::unsupported;
     }

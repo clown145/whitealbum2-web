@@ -1,7 +1,6 @@
 // Background work only ever fills the same Range cache used by game reads.
 const KiB = 1024;
 const windowBudget = 4 * 1024 * KiB;
-const chunk = 256 * KiB;
 const voiceBatch = 512 * KiB;
 const now = () => performance.now();
 
@@ -21,7 +20,7 @@ function asJobs(candidates) {
 function targetLength(group, size) {
     // Long music and environmental sounds only need a head start. Normal
     // gameplay controls decoder seeks and the remaining streaming reads.
-    if ((group === 'se' || group === 'bgm') && size > voiceBatch) return chunk;
+    if ((group === 'se' && size > windowBudget) || (group === 'bgm' && size > 1024 * KiB)) return 512 * KiB;
     return Math.min(size, windowBudget);
 }
 
@@ -180,16 +179,16 @@ export class StoryPrefetch {
         const { path, offset } = entry.range;
         let start = offset + entry.done;
         const voice = first.asset.group === 'voice';
-        const budget = active.ui ? voiceBatch : Math.min(this.#remaining, voice ? voiceBatch : chunk,
-            entry.blockSize ?? Infinity);
+        const budget = active.ui ? windowBudget : this.#remaining;
         let length = Math.min(entry.target - entry.done, budget);
         if (length <= 0) return;
         const parts = [[entry, length]];
+        const batchLimit = Math.min(budget, Math.max(voiceBatch, length));
         // Only merge known ranges. UI lookup order sometimes runs backwards
         // through a single archive. Speech stays in forward playback order.
         if ((voice || active.ui) && length === entry.target - entry.done) {
             for (const job of jobs.slice(index + 1)) {
-                if (length === budget || (!active.ui && job.asset.group !== 'voice')) break;
+                if (length === batchLimit || (!active.ui && job.asset.group !== 'voice')) break;
                 if (!this.#pending(job)) {
                     if (active.ui) continue;
                     break;
@@ -201,7 +200,7 @@ export class StoryPrefetch {
                     signal.throwIfAborted();
                     break;
                 }
-                if (!next || next.done || next.range.path !== path || next.target > budget - length) break;
+                if (!next || next.done || next.range.path !== path || next.target > batchLimit - length) break;
                 if (active.ui && next.range.offset + next.target === start) start = next.range.offset;
                 else if (next.range.offset !== start + length) break;
                 active.keys.push(job.key);
@@ -211,18 +210,14 @@ export class StoryPrefetch {
         }
         signal.throwIfAborted();
         const picture = ['background','character','event'].includes(first.asset.kind);
-        await this.#store.readAhead(path, start, length, signal, picture);
+        await this.#store.readAhead(path, start, length, signal, picture, true);
         signal.throwIfAborted();
         if (active.ui) this.#counters.uiBytes += length;
         else { this.#remaining -= length; this.#counters.storyBytes += length; }
         if (parts.length > 1) ++this.#counters.batches;
         for (const [part, bytes] of parts) {
             part.done += bytes;
-            if (part.blockSize) {
-                // Grow back after a successful piece on a congested connection.
-                part.blockSize = Math.min(voice ? voiceBatch : chunk, part.blockSize * 2);
-                part.interruptDelay = 0;
-            }
+            part.interruptDelay = 0;
             if (part.done === part.target) {
                 part.finished = true;
                 ++this.#counters.completed;
@@ -270,7 +265,6 @@ export class StoryPrefetch {
                 } else if (interrupted) {
                     entry.interruptDelay = Math.min(2000, Math.max(200, (entry.interruptDelay ?? 0) * 2));
                     this.#resumeAfterDemand = now() + entry.interruptDelay;
-                    entry.blockSize = Math.max(64 * KiB, (entry.blockSize ?? chunk) / 2);
                 }
                 if (!interrupted) {
                     ++this.#counters.errors;

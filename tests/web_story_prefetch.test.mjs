@@ -13,7 +13,8 @@ function fixture(t, { predict, read, peek = asset => asset.range, idle = () => t
     const calls = [];
     const store = {
         idleFor: idle, prefetchStats: () => ({}),
-        async readAhead(path, offset, length, signal) {
+        async readAhead(path, offset, length, signal, picture, resolved) {
+            assert.equal(resolved, true, 'the foreground must be able to join the resolved member');
             calls.push({ path, offset, length });
             return read?.(path, signal);
         }
@@ -79,7 +80,7 @@ test('foreground interruptions back off the menu queue while a new story cue pro
     assert.equal(calls.length, 2);
     position(1);
     await tick(0);
-    assert.deepEqual(calls.map(c => [c.path,c.length]), [['grp',524288],['grp',524288],['voice',100]]);
+    assert.deepEqual(calls.map(c => [c.path,c.length]), [['grp',900000],['grp',900000],['voice',100]]);
 });
 
 test('an unavailable menu origin pauses all UI requests, then lets a different asset make progress', async t => {
@@ -121,7 +122,7 @@ test('near pictures and effects precede distant speech, long effects get a bound
     position(1, new Uint8Array(1));
     await until(() => calls.length === 3);
     assert.deepEqual(calls.map(call => call.path), ['voice', 'char', 'se']);
-    assert.equal(calls[2].length, 256 * 1024);
+    assert.equal(calls[2].length, 512 * 1024);
     farAllowed = true;
     await until(() => calls.length === 4);
     assert.equal(calls[3].offset, 10);
@@ -156,6 +157,26 @@ test('a stable ten-line window cannot drain a whole archive', async t => {
     position(102);
     await wait(100);
     assert.equal(calls.reduce((sum, call) => sum + call.length, 0), 4 * MiB);
+    assert.deepEqual(calls.map(c => c.length), [3 * MiB, MiB]);
+});
+
+test('a foreground interruption defers the same whole known story member', async t => {
+    const tick = clock(t);
+    let first = true;
+    const { prefetch, calls, position } = fixture(t, {
+        predict: () => [asset('char', 1, 1, 500, 1900000)],
+        read() {
+            if (first) { first = false; throw new DOMException('Foreground demand', 'AbortError'); }
+        }
+    });
+    await tick(2000);
+    position(0, new Uint8Array(1));
+    await tick(0);
+    await tick(199);
+    assert.equal(calls.length,1);
+    await tick(1);
+    assert.deepEqual(calls.map(c => [c.offset,c.length]), [[500,1900000],[500,1900000]]);
+    assert.equal(prefetch.stats().completed,1);
 });
 
 test('a timed out hint yields to a later valid asset and retries with backoff', async t => {

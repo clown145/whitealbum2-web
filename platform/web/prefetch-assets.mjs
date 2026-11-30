@@ -44,24 +44,9 @@ function memberName(table, at) {
     return name;
 }
 
-// The original LAC lookup is a binary search on its initialized directory.
-// Fetch a few nearby records together so adjacent lines reuse the same pages.
-function audioDirectory(count, end, file, read, error) {
-    const pageRecords = 128;
-    const pages = new Map();
-    async function record(index, signal, cachedOnly) {
-        signal?.throwIfAborted();
-        const first = Math.floor(index / pageRecords) * pageRecords;
-        let page = pages.get(first);
-        if (!page) {
-            if (cachedOnly) throw cacheMiss;
-            const entries = Math.min(pageRecords, count - first);
-            page = await read(8 + first * 40, entries * 40, signal);
-            if (pages.size >= 64) pages.delete(pages.keys().next().value);
-        } else pages.delete(first);
-        pages.set(first, page);
-        return page.subarray((index - first) * 40, (index - first + 1) * 40);
-    }
+// The game's lookup order is a binary search. Keep the compact directory
+// bytes so probing different voice names never produces network page faults.
+function audioDirectory(count, end, file, table, error) {
     function compare(row, name) {
         for (let i = 0; i <= 31; ++i) {
             let code = i < 31 && row[i] ? row[i] ^ 255 : 0;
@@ -70,11 +55,11 @@ function audioDirectory(count, end, file, read, error) {
             if (code !== target || !code) return code - target;
         }
     }
-    return async (name, signal, cachedOnly) => {
+    return name => {
         let low = 0, high = count;
         while (low < high) {
             const mid = low + Math.floor((high - low) / 2);
-            const row = await record(mid, signal, cachedOnly);
+            const row = table.subarray(mid * 40, (mid + 1) * 40);
             const order = compare(row, name);
             if (!order) {
                 const fields = view(row);
@@ -96,9 +81,9 @@ async function directory(file, format, languagePack, ukrainian, readAhead, signa
     const headerSize = kcap ? 16 : 8;
     const stride = kcap ? 44 : 40;
     const error = () => new Error('Invalid prefetch archive directory: ' + file.path);
-    async function read(offset, length, callerSignal) {
+    async function read(offset, length, callerSignal, indexed = false) {
         callerSignal?.throwIfAborted();
-        const data = await readAhead(file.path, offset, length, callerSignal);
+        const data = await readAhead(file.path, offset, length, callerSignal, false, indexed);
         callerSignal?.throwIfAborted();
         if (!(data instanceof Uint8Array) || data.length !== length) throw error();
         return data;
@@ -109,7 +94,8 @@ async function directory(file, format, languagePack, ukrainian, readAhead, signa
     const count = view(header).getUint32(headerSize - 4, true);
     const end = headerSize + count * stride;
     if (count > maxRecords || end > file.size) throw error();
-    if (!kcap) return audioDirectory(count, end, file, read, error);
+    const directoryBytes = await read(headerSize, count * stride, signal, true);
+    if (!kcap) return audioDirectory(count, end, file, directoryBytes, error);
 
     // KCAP supports physically unsorted records and scoped translations.
     // Preserve physical order for same-name entries and yield between blocks.
@@ -119,7 +105,8 @@ async function directory(file, format, languagePack, ukrainian, readAhead, signa
     for (let first = 0; first < count; first += 1024) {
         if (first) await new Promise(resume => setTimeout(resume, 0));
         const bytes = Math.min(1024, count - first) * stride;
-        const table = await read(headerSize + first * stride, bytes, signal);
+        signal?.throwIfAborted();
+        const table = directoryBytes.subarray(first * stride, first * stride + bytes);
         const fields = view(table);
         for (let at = 0; at < table.length; at += stride) {
             const offset = fields.getUint32(at + 36, true);

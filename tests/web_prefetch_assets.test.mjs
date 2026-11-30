@@ -90,13 +90,12 @@ test('audio resolves the actual root or IC bank, including WAV effects and split
     assert.deepEqual(await resolve({ group: 'voice', name: '1002_0000_10.ogg' }), expected('IC/VOICE.PAK', icVoice, 0));
 });
 
-test('a 38k-member LAC is searched in bounded directory pages without reading the whole table', async () => {
+test('a 38k-member LAC needs only the header and one directory request for all voice names', async () => {
     const voice = archive(Array.from({ length: 38736 }, (_, i) => [String(10000 + i) + '_0001_04.ogg', 1]), true);
     const { resolve, reads } = fixture({ 'VOICE.PAK': voice });
     const query = i => ({ group: 'voice', name: String(i + 10000) + '_0001_04.ogg' });
     assert.deepEqual(await resolve(query(23456)), expected('VOICE.PAK', voice, 23456));
-    assert.ok(reads.every(read => read.length <= 5120));
-    assert.ok(reads.reduce((sum, { length }) => sum + length, 0) < 64 * 1024);
+    assert.deepEqual(reads.map(({ offset, length }) => [offset, length]), [[0, 8], [8, 38736 * 40]]);
     const prior = reads.length;
     assert.deepEqual(await resolve(query(23457)), expected('VOICE.PAK', voice, 23457));
     assert.equal(reads.length, prior);
@@ -114,7 +113,7 @@ test('canceling during index IO does not publish a partial directory or poison i
     assert.equal(reads.filter(({ offset }) => offset === 16).length, 2);
 });
 
-test('peek distinguishes definite hits, absences and unknown LAC pages without any IO', async () => {
+test('voice lookup reads the directory once and all subsequent lookups stay in memory', async () => {
     const voice = archive(Array.from({ length: 2048 }, (_, i) =>
         ['1002_' + String(i).padStart(4, '0') + '_10.ogg', 2]), true);
     const asset = line => ({ group: 'voice', name: '1002_' + String(line).padStart(4, '0') + '_10.ogg' });
@@ -126,7 +125,8 @@ test('peek distinguishes definite hits, absences and unknown LAC pages without a
     const prior = reads.length;
     assert.deepEqual(await peek(asset(125)), expected('VOICE.PAK', voice, 125));
     assert.equal(await peek({ group: 'voice', name: '1002_0124_19.ogg' }), null);
-    assert.equal(await peek(asset(2010)), undefined);
+    assert.deepEqual(await peek(asset(2010)), expected('VOICE.PAK', voice, 2010));
+    assert.equal(prior, 2);
     await assert.rejects(peek(asset(2010), AbortSignal.abort()), { name: 'AbortError' });
     assert.equal(reads.length, prior);
 });

@@ -83,3 +83,29 @@ test('OPFS replaces empty and equal-length corrupt records on put and read', asy
   assert.equal(await cache.find('object+etag', 0, 1), null);
   assert.equal(records.size, 0);
 });
+
+test('one planned asset bridges many legacy holes and reopens fully from verified OPFS records', async () => {
+  const { RemotePakStore } = await import('../platform/web/remote-pak.mjs');
+  const { options, records } = memoryDirectory();
+  const cache = new OpfsRangeCache(options);
+  const data = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i ^ (i >> 9)) & 255);
+  const file = { path: 'grp/cover.tga', size: data.length, url: 'https://example.test/art', etag: '"art-v1"' };
+  const key = JSON.stringify([file.url, file.etag, file.size]);
+  for (let at = 0; at < data.length; at += 8192) await cache.put(key, at, data.subarray(at, at + 4096));
+  const calls = [];
+  const make = () => new RemotePakStore({ version: 1, files: [file] }, {
+    archiveReadAhead: true, persistentCache: new OpfsRangeCache(options),
+    fetch: async (_, { headers }) => {
+      const [, lo, hi] = /bytes=(\d+)-(\d+)/.exec(headers.Range);
+      calls.push([+lo, +hi + 1]);
+      return new Response(data.subarray(+lo, +hi + 1), { status: 206,
+        headers: { ETag: file.etag, 'Content-Range': 'bytes ' + lo + '-' + hi + '/' + file.size } });
+    },
+  });
+  const store = make();
+  assert.deepEqual(await store.read(file.path, 0, 7), data.subarray(0, 7));
+  assert.deepEqual(calls, [[4096, data.length]]);
+  assert.equal(records.size, 2);
+  assert.deepEqual(await make().read(file.path, 0, file.size), data);
+  assert.equal(calls.length, 1);
+});
