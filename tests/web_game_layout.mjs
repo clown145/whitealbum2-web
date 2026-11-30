@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 const { chromium } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
 const assets = new Map(Object.entries({
     '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
+    '/winter-studio.webp': 'hosts/web-game/winter-studio.webp',
     '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
     ...Object.fromEntries(['bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
         'story-prefetch', 'story-prediction'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
@@ -19,17 +20,23 @@ const fakeModule = `export default async function(options) {
         children:[{text:'Fixture command', id:41 + id, type:0, state:0, children:[]}]})));
     options.wa2HostEvent('frame','1');
 }`;
+const manifestRequests = [];
 const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
-    res.setHeader('Content-Type', path.endsWith('.mjs') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8');
+    res.setHeader('Content-Type', path.endsWith('.mjs') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : path.endsWith('.webp') ? 'image/webp' : 'text/html; charset=utf-8');
     if (assets.has(path)) return res.end(await readFile(assets.get(path)));
     if (path === '/wa2-game.mjs') return res.end(fakeModule);
     if (path === '/audio-device.mjs') return res.end('export async function createWorkletOutput() {return {stats(){return {}}}}');
-    if (path === '/local/manifest.json') return res.end(JSON.stringify({ version: 1, files: [
-        { path: 'dummy.pak', size: 1, etag: '"fixture"', url: './dummy.pak' }
-    ] }));
+    if (path === '/local/manifest.json' || path === '/assets/manifest.json') {
+        const first = !manifestRequests.includes(req.url);
+        manifestRequests.push(req.url);
+        if (first && path === '/local/manifest.json') return res.writeHead(503).end();
+        return res.end(JSON.stringify({ version: 1, files: [
+            { path: 'dummy.pak', size: 1, etag: '"fixture"', url: './dummy.pak' }
+        ] }));
+    }
     res.writeHead(404).end();
 });
 await new Promise(ok => server.listen(0, '127.0.0.1', ok));
@@ -52,14 +59,30 @@ try {
             return store.call(this, key, value);
         };
     });
-    await page.goto(url + '/?manifest=/bad?signature=private');
+    const override = '/local/manifest.json?signature=private-copied-only';
+    await page.goto(url + '/?manifest=' + encodeURIComponent(override));
+    assert.equal(await page.locator('#launcher input').count(), 0);
+    for (const [width,height] of [[1440,900],[960,640],[620,850],[390,844],[320,568]]) {
+        await page.setViewportSize({width,height});
+        const cover = page.locator('.sleeve img'), start = page.locator('#start-game'), language = page.locator('#language');
+        assert.equal(await cover.evaluate(img => img.complete && img.naturalWidth === 904), true);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        for (const control of [start,language]) {
+            const rect = await control.boundingBox();
+            assert(rect.x>=0 && rect.y>=0 && rect.x+rect.width<=width+1 && rect.y+rect.height<=height+1);
+        }
+        const art = await cover.boundingBox(), title = await page.locator('#game-title').boundingBox();
+        if (width>704) assert(title.x+title.width<=art.x+1);
+        else assert(art.y+art.height<title.y);
+    }
+    assert.equal(manifestRequests.length, 0);
+    await page.setViewportSize({width:960,height:640});
     await page.locator('#launcher button').click();
-    await page.waitForFunction(() => !document.querySelector('#settings').disabled && document.querySelector('#preferences').open);
-    assert.match(await page.locator('#status').textContent(), /404/);
-    await page.locator('#manifest').fill('/local/manifest.json?signature=private-copied-only');
+    await page.waitForFunction(() => !document.querySelector('#settings').disabled && document.querySelector('#launch-notice').textContent.includes('503'));
     await page.locator('#language').selectOption('ja-JP');
     await page.locator('#launcher button').click();
     await page.waitForFunction(() => !!window.fixture);
+    assert.deepEqual(manifestRequests,[override,override]);
     assert(!await page.locator('#launch-screen').isVisible());
     assert(!await page.locator('#status').isVisible());
     for (const [width, height] of [[960,640],[620,850],[1300,500]]) {
@@ -106,8 +129,8 @@ try {
     await page.locator('#open-settings').click();
     await Promise.all([page.waitForNavigation(),page.locator('#return-dialog [value=return]').click()]);
     assert.equal(await page.locator('#language').inputValue(),'ja-JP');
-    assert.equal(await page.locator('#manifest').inputValue(),'/bad?signature=private');
-    assert(preferenceWrites.some(([key]) => key === 'wa2-return-settings'));
+    assert.equal(new URL(page.url()).searchParams.get('manifest'),override);
+    assert(preferenceWrites.some(([key]) => key === 'wa2-language'));
     assert(!JSON.stringify(preferenceWrites).includes('private'));
     assert(!JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes('private'));
 
@@ -115,6 +138,7 @@ try {
     await touch.goto(url);
     await touch.locator('#launcher button').tap();
     await touch.waitForFunction(() => !!window.fixture);
+    assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
     const tap = touch.locator('#menu-toggle'), panel = touch.locator('#menu-panel');
     await tap.tap(); assert(await panel.isVisible());
     await tap.tap(); assert(!await panel.isVisible());
@@ -130,7 +154,26 @@ try {
     await touch.evaluate(() => window.fixture.wa2Widgets.destroy(7));
     await touch.touchscreen.tap(120,440);
     assert(!await panel.isVisible());
-    console.log('Passed full-viewport canvas, four-menu mouse/keyboard/touch controls, modeless dialog order, settings and retry checks.');
+    const production = await pageFor({viewport:{width:1024,height:720}});
+    const deployedOrigin = 'https://launcher.example.test';
+    const external = [];
+    await production.route('**/*', async route => {
+        const target = new URL(route.request().url());
+        if (target.origin !== deployedOrigin) { external.push(target.origin); return route.abort(); }
+        const response = await route.fetch({url:url + target.pathname + target.search});
+        return route.fulfill({response});
+    });
+    await production.goto(deployedOrigin + '/?manifest=https%3A%2F%2Fexample.invalid%2Fprivate.json&keep=1#anchor');
+    await production.waitForURL(deployedOrigin + '/?keep=1#anchor');
+    await production.locator('#start-game').click();
+    await production.waitForFunction(() => !!window.fixture);
+    assert.deepEqual(external,[]);
+    assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
+    await production.evaluate(() => window.fixture.onExit(0));
+    await production.locator('#start-game').getByText('返回启动设置').waitFor();
+    await Promise.all([production.waitForNavigation(),production.locator('#start-game').click()]);
+    assert.equal(await production.locator('#start-label').textContent(),'开始游戏');
+    console.log('Passed responsive sleeve and launch controls, production same-origin manifest, local override and retry, language, canvas and four-menu keyboard/mouse/touch checks.');
 } finally {
     await browser?.close();
     await new Promise(ok => server.close(ok));

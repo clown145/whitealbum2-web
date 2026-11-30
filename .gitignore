@@ -51,6 +51,7 @@
 /Wa2Res/
 **/build/
 **/.gradle/
+**/.wrangler/
 **/__pycache__/
 **/.wa2pak-cache/
 **/.wa2pak-manifest

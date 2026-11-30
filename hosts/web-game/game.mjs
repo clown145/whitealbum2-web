@@ -7,13 +7,21 @@ import { createBrowserWidgets } from './browser-widgets.mjs';
 import { createWorkletOutput } from './audio-device.mjs';
 
 const byId = id => document.getElementById(id);
-const status = message => { byId('status').textContent = message; };
 const canvas = byId('canvas'), stage = byId('stage'), launcher = byId('launcher');
+function status(message) {
+    byId('status').textContent = stage.hidden ? '' : message;
+    byId('launch-notice').textContent = stage.hidden ? message : '';
+}
 const dock = byId('menu-dock'), panel = byId('menu-panel'), toggle = byId('menu-toggle');
 const dismiss = byId('menu-dismiss');
 const returnDialog = byId('return-dialog');
-const preferred = new URL(location.href).searchParams.get('manifest');
-if (preferred) byId('manifest').value = preferred;
+const pageUrl = new URL(location.href);
+const localDevelopment = ['localhost', '127.0.0.1', '[::1]'].includes(pageUrl.hostname);
+if (!localDevelopment && pageUrl.searchParams.has('manifest')) {
+    pageUrl.searchParams.delete('manifest');
+    history.replaceState(history.state, '', pageUrl);
+}
+const manifestUrl = (localDevelopment && pageUrl.searchParams.get('manifest')) || '/assets/manifest.json';
 const language = byId('language');
 try {
     const saved = localStorage.getItem('wa2-language');
@@ -22,15 +30,6 @@ try {
 language.addEventListener('change', () => {
     try { localStorage.setItem('wa2-language', language.value); } catch { /* Optional preference. */ }
 });
-try {
-    const saved = JSON.parse(sessionStorage.getItem('wa2-return-settings'));
-    sessionStorage.removeItem('wa2-return-settings');
-    if (saved) {
-        if (!preferred && saved.localPath) byId('manifest').value = saved.localPath;
-        byId('preferences').open = true;
-    }
-} catch { /* Storage can be disabled. The original launch URL remains available. */ }
-byId('manifest').addEventListener('invalid', () => { byId('preferences').open = true; });
 
 let closeTimer, menuInput;
 function cancelClose() { clearTimeout(closeTimer); closeTimer = undefined; }
@@ -91,18 +90,8 @@ byId('open-settings').addEventListener('click', () => {
     returnDialog.returnValue = 'stay';
     returnDialog.showModal();
 });
-function returnToSettings() {
-    try {
-        const url = new URL(byId('manifest').value, document.baseURI);
-        const local = url.origin === location.origin && !url.search && !url.hash && !url.username && !url.password;
-        sessionStorage.setItem('wa2-return-settings', JSON.stringify({
-            localPath: local ? url.pathname : undefined
-        }));
-    } catch { /* Settings remain editable after reloading. */ }
-    location.reload();
-}
 returnDialog.addEventListener('close', () => {
-    if (returnDialog.returnValue === 'return') returnToSettings();
+    if (returnDialog.returnValue === 'return') location.reload();
     else if (panel.hidden) canvas.focus({ preventScroll: true });
 });
 
@@ -114,7 +103,6 @@ function requireBrowser() {
 }
 
 async function loadManifest(value) {
-    if (!value) throw new Error('请填写资源清单地址。');
     const url = new URL(value, document.baseURI);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
         throw new Error('请使用 HTTP 或 HTTPS 的资源清单地址。');
@@ -133,9 +121,10 @@ async function loadRuntime() {
     }
 }
 
-let starting = false;
+let starting = false, needsReload = false;
 launcher.addEventListener('submit', async event => {
     event.preventDefault();
+    if (needsReload) return location.reload();
     if (starting) return;
     starting = true;
     try { localStorage.setItem('wa2-language', language.value); } catch { /* Optional preference. */ }
@@ -150,22 +139,22 @@ launcher.addEventListener('submit', async event => {
         document.removeEventListener('visibilitychange', visibility);
         prefetch?.dispose();
         store?.stopMediaReadAhead();
-        status(message);
         if (audio && audio.state !== 'closed') audio.close().catch(() => {});
         widgets?.dispose();
         closeMenu(false);
         stage.hidden = true;
         byId('launch-screen').hidden = false;
+        status(message);
+        byId('settings').disabled = false;
         if (enteredFactory) {
             // A new page creates fresh pthreads and a new WebGL surface,
             // and leaves the game's OPFS saves intact.
-            byId('restart').hidden = false;
-            launcher.hidden = true;
+            needsReload = true;
+            byId('start-label').textContent = '返回启动设置';
         } else {
-            byId('settings').disabled = false;
-            byId('preferences').open = true;
             starting = false;
         }
+        byId('start-game').focus({ preventScroll: true });
     }
 
     try {
@@ -179,7 +168,7 @@ launcher.addEventListener('submit', async event => {
         canvas.focus({ preventScroll: true });
         status('正在读取资源清单和游戏加载器…');
         const [manifest, createGame, output] = await Promise.all([
-            loadManifest(byId('manifest').value.trim()), loadRuntime(), createWorkletOutput(audio), audio.resume(),
+            loadManifest(manifestUrl), loadRuntime(), createWorkletOutput(audio), audio.resume(),
             navigator.storage.getDirectory()
         ]);
         globalThis.wa2AudioStats = () => output.stats();
@@ -221,4 +210,3 @@ launcher.addEventListener('submit', async event => {
         finish(error.message || String(error));
     }
 });
-byId('restart').addEventListener('click', returnToSettings);

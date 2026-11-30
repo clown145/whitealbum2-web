@@ -10,7 +10,7 @@
 node scripts/serve_web_pak.mjs build/web-game/site 8081 build/web-local-paks --game
 ```
 
-打开服务打印的地址，点“开始游戏”。要改清单或语言，可先展开“启动设置”。游戏按 16:9 居中铺满浏览器可用区域；鼠标移到窗口上沿会显示原游戏的四项菜单，移开后收起。触屏可轻点左上角的“菜单”。首次访问需要加载 WASM、初始化运行时，并取得游戏实际读取的资源区间。服务器启动时会顺序校验本地副本。[资源及语言配置](LANGUAGE_RESOURCES.md)
+打开服务打印的首页，选择语言后点“开始游戏”。带有本地资源副本的开发服务会自动使用该副本。游戏按 16:9 居中铺满浏览器可用区域；鼠标移到窗口上沿会显示原游戏的四项菜单，移开后收起。触屏可轻点左上角的“菜单”。首次访问需要加载 WASM、初始化运行时，并取得游戏实际读取的资源区间。服务器启动时会顺序校验本地副本。[资源及语言配置](LANGUAGE_RESOURCES.md)
 
 浏览器需提供安全上下文、跨源隔离、WebAssembly 线程、WebGL 2、Web Audio 和 OPFS。本机可使用 `http://127.0.0.1`，远端站点使用 HTTPS。存档写入该站点自己的浏览器存储。更换源站地址或端口会进入另一个存储空间，清除站点数据会删除存档。预期的客体存档路径和各章节的目录划分由共用存档层保留。
 
@@ -104,7 +104,23 @@ node scripts/serve_web_pak.mjs build/web-game/site 8081 build/web-local-paks --g
 | 网络与缓存 | 清单固定每个对象的路径、大小和强 ETag。读取器核对 HTTP 206、Content-Range、对象长度、ETag 和实际正文字节。内存或 OPFS 已覆盖请求区间时可直接复用。根目录和 IC 的 LAC 语音、音乐与音效按成员偏移读取。普通语音、短曲（≤1 MiB）及普通音效（≤4 MiB）从成员开头冷读时可一次取齐。长曲按 512 KiB、长音效按 2 MiB 流式加载。顺序播放分段曲目时会提前准备对应 B 段。连续读取的电影使用最多 4 MiB 的窗口。KCAP 和独立图片的前台读取最多合并至 8 MiB，KCAP 成员最多额外覆盖 1023 字节的 stdio 尾部补读。旧 OPFS 缓存有大量碎片时，读取器会合并同一窗口内的缺口。 |
 | 可写数据 `/saves/wa2-main` | WasmFS 的 OPFS 后端承载本篇存档与配置，并通过共用的可写文件适配层处理。 |
 
-使用 R2 或其他对象存储时，将清单地址填入启动页。可用 `?manifest=` 预填，参数值应做 URL 编码。站点提供 `Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Embedder-Policy: require-corp`，WASM 返回 `application/wasm`。若资源跨源，源站还须允许游戏域名跨源读取并向浏览器暴露 `Content-Range` 和 `ETag`。对象以原始 PAK 字节提供，避免透明重压缩改变偏移。清单示例、R2 配置和独立范围验证见[浏览器资源说明](WEB_PAK.md)。
+在回环地址进行资源测试时可用 `?manifest=` 显式指定清单，参数值应做 URL 编码。正式站固定使用同源的 `/assets/manifest.json`。站点提供 `Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Embedder-Policy: require-corp`，WASM 返回 `application/wasm`。若资源跨源，源站还须允许游戏域名跨源读取并向浏览器暴露 `Content-Range` 和 `ETag`。对象以原始 PAK 字节提供，避免透明重压缩改变偏移。清单示例、R2 配置和独立范围验证见[浏览器资源说明](WEB_PAK.md)。
+
+## Cloudflare Worker 部署
+
+正式域名为 `wa2.kisaki.love`。Wrangler 通过 Static Assets 发布 `build/web-game/site/` 的启动页和 WASM，通过 `/assets/*` 处理游戏资源。浏览器从同源清单取得带版本的文件路径。Worker 按清单记录的字节偏移访问 Hugging Face，并在服务端跟随 CDN 跳转。
+
+部署使用拥有该域名的 Cloudflare 账号和 Wrangler 4。以下命令从项目根目录构建并发布站点。
+
+```sh
+nice -n 10 cmake -S hosts/web-game -B build/web-game
+nice -n 10 cmake --build build/web-game --target wa2-game -j1
+wrangler deploy --config hosts/web-worker/wrangler.jsonc
+```
+
+Worker 把已校验的资源区间按清单版本、路径和起止字节写入访问者所在机房的边缘缓存，TTL 为一年。命中相同区间时直接返回 HTTP 206，响应头 `X-WA2-Cache` 提供命中状态。缓存可以提前淘汰。未带版本的清单响应在浏览器端最多缓存 60 秒。站点更新由 Static Assets 管理，入口和未带哈希的 JS、WASM 会重新验证。存档仍由当前站点的 OPFS 保存，从本机域名换到正式域名会使用独立的存档空间。
+
+更新资源时，将发布好的 Hugging Face **清单提交**填入 Wrangler 配置的变量 `HF_MANIFEST_REVISION` 并重新部署。清单中的对象 URL 须固定到同一数据集里的具体 Git 提交。要继续服务旧页面，可将此前的清单提交保存在 `HF_PREVIOUS_MANIFEST_REVISIONS`（逗号分隔，最多八项）。[Cloudflare 边缘缓存](https://developers.cloudflare.com/workers/runtime-apis/cache/) · [Workers 自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
 
 ## 构建游戏目标
 

@@ -1,0 +1,17 @@
+*
+!index.html
+!game.css
+!game.mjs
+!winter-studio.webp
+!audio-device.mjs
+!audio-processor.mjs
+!bgm-read-ahead.mjs
+!browser-widgets.mjs
+!kcap-read-ahead.mjs
+!opfs-cache.mjs
+!prefetch-assets.mjs
+!remote-pak.mjs
+!story-prediction.mjs
+!story-prefetch.mjs
+!wa2-game.mjs
+!wa2-game.wasm

@@ -51,7 +51,7 @@ export function demoMedia() {
 
 const contentTypes = new Map([
     [".html", "text/html; charset=utf-8"], [".mjs", "text/javascript; charset=utf-8"],
-    [".css", "text/css; charset=utf-8"], [".wasm", "application/wasm"]
+    [".css", "text/css; charset=utf-8"], [".wasm", "application/wasm"], [".webp", "image/webp"]
 ]);
 
 export async function serveWebPak(site, { port = 0, onRequest = () => {}, localRoot, game = false } = {}) {
@@ -80,7 +80,12 @@ export async function serveWebPak(site, { port = 0, onRequest = () => {}, localR
             if (!["GET", "HEAD"].includes(req.method)) return end(405);
             const url = new URL(req.url, "http://localhost");
             const { pathname } = url;
-            if (["/", "/index.html"].includes(pathname) && !url.searchParams.has("manifest")) {
+            if (game && pathname === "/assets/manifest.json") {
+                // Resolve the manifest's relative file URLs in its original directory.
+                res.writeHead(302, { Location: local ? "/local/manifest.json" : "/demo/manifest.json" });
+                return res.end();
+            }
+            if (!game && ["/", "/index.html"].includes(pathname) && !url.searchParams.has("manifest")) {
                 url.searchParams.set("manifest", local ? "/local/manifest.json" : "/demo/manifest.json");
                 res.writeHead(302, { Location: pathname + url.search });
                 return res.end();
@@ -147,5 +152,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const localRoot = process.argv[4];
     const game = process.argv.slice(5).includes("--game");
     const { url } = await serveWebPak(site, { port, localRoot, game });
-    console.log(`${game ? "WA2 game" : "PAK reader"}: ${url}/${localRoot ? "?manifest=/local/manifest.json" : ""}\nSynthetic manifest: ${url}/demo/manifest.json`);
+    console.log(`${game ? "WA2 game" : "PAK reader"}: ${url}/${localRoot && !game ? "?manifest=/local/manifest.json" : ""}\nSynthetic manifest: ${url}/demo/manifest.json`);
 }
