@@ -1,3 +1,6 @@
+import { BgmDirectory } from './bgm-read-ahead.mjs';
+import { KcapReadAhead } from './kcap-read-ahead.mjs';
+
 // Half-open offsets throughout. Only HTTP Range headers use an inclusive end.
 const MiB = 1024 * 1024;
 
@@ -76,6 +79,9 @@ export class RemotePakStore {
   #recentImages = new Map();
   #recentImageBytes = 0;
   #foreground = 0;
+  #mediaQueue = new Map();
+  #mediaActive;
+  #mediaStopped = false;
   #lastDemand = -Infinity;
   #lastMovie = -Infinity;
   #prefetch = { networkBytes: 0, networkRequests: 0, demandBytesFromHints: 0, joined: 0, interrupted: 0 };
@@ -96,7 +102,10 @@ export class RemotePakStore {
     this.manifest = normalizeManifest(manifest, options.baseUrl);
     for (const file of this.manifest.files) {
       const movie = options.movieReadAhead === true && /^(?:IC\/)?mv[0-9]{3}\.pak$/i.test(file.path);
-      this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]), movie });
+      const kcap = options.archiveReadAhead && /^(?:IC\/)?(?:ck-gal|fon|fnt|grp|char|bak|script)\.pak$/i.test(file.path)
+        ? new KcapReadAhead(file.path) : undefined;
+      const bgm = options.bgmReadAhead === true && /^(?:IC\/)?BGM\.PAK$/i.test(file.path) ? new BgmDirectory(file.size) : undefined;
+      this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]), movie, kcap, bgm });
     }
     this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
     if (typeof this.#fetch !== 'function') throw new TypeError('A fetch implementation is required');
@@ -126,10 +135,26 @@ export class RemotePakStore {
   async read(path, offset, length) {
     ++this.#foreground;
     try {
-      if (this.#files.get(path)?.movie) this.#lastMovie = performance.now();
-      return await this.#read(path, offset, length);
+      const file = this.#files.get(path);
+      if (file?.movie) this.#lastMovie = performance.now();
+      const music = this.#entryLimit && file?.bgm?.plan(offset, length, Math.min(this.#chunkSize, this.#byteLimit, MiB));
+      if (music) {
+        file.currentMusic = music.track;
+        const { start, end } = music.track;
+        const stale = job => job?.file === file && (job.start < start || job.end > end);
+        if (stale(this.#mediaQueue.get(file))) this.#mediaQueue.delete(file);
+        if (stale(this.#mediaActive)) this.#mediaActive.controller.abort();
+      }
+      const bytes = await this.#read(path, offset, length, undefined, music?.end, music?.track);
+      file?.bgm?.observe(offset, bytes);
+      if (music?.next && !music.track.disabled && file.currentMusic === music.track &&
+          this.#entryLimit >= 2 && music.block + music.next - music.end <= this.#byteLimit) {
+        this.#prefetchMedia(file, music.end, music.next);
+      }
+      return bytes;
     } finally {
       --this.#foreground;
+      this.#runMediaQueue();
     }
   }
 
@@ -139,10 +164,10 @@ export class RemotePakStore {
       const overlap = range.path === path ? Math.min(end, range.end) - Math.max(offset, range.start) : 0;
       const size = range.end - range.start;
       // A tiny header probe should not inherit an entire slow speculative read.
-      if (overlap > 0 && !(size >= 64 * 1024 && overlap <= 4096 && overlap * 8 < size)) {
+      if (overlap > 0 && (range.media || !(size >= 64 * 1024 && overlap <= 4096 && overlap * 8 < size))) {
         range.claimed = true;
         ++this.#prefetch.joined;
-        if (size >= 64 * 1024 && overlap * 4 < size) {
+        if (!range.media && size >= 64 * 1024 && overlap * 4 < size) {
           range.deadline = setTimeout(() => { range.controller.abort(); ++this.#prefetch.interrupted; }, 200);
         }
       } else {
@@ -158,19 +183,60 @@ export class RemotePakStore {
     return this.#read(path, offset, length, { signal, picture });
   }
 
-  async #read(path, offset, length, hint) {
+  // One low-priority follow-up at a time. A new read can interrupt it via the
+  // normal range arbitration and all cached or pending intervals are reused.
+  #prefetchMedia(file, start, end) {
+    if (this.#mediaStopped || !this.#entryLimit || start >= end || end - start > Math.min(this.#chunkSize, this.#byteLimit)) return;
+    const active = this.#mediaActive;
+    if (active?.file === file && active.start === start && active.end === end) return;
+    for (const range of this.#cached.keys()) {
+      if (range.key === file.key && range.start <= start && range.end >= end) return;
+    }
+    this.#mediaQueue.set(file, { file, start, end });
+    this.#runMediaQueue();
+  }
+
+  #runMediaQueue() {
+    if (this.#foreground || this.#mediaActive || !this.#mediaQueue.size) return;
+    const planned = this.#mediaQueue.values().next().value;
+    this.#mediaQueue.delete(planned.file);
+    const controller = new AbortController();
+    this.#mediaActive = { ...planned, controller };
+    this.#read(planned.file.path, planned.start, planned.end - planned.start,
+      { signal: controller.signal, media: true })
+      .catch(() => { /* The next foreground read can always fetch this range. */ })
+      .finally(() => { this.#mediaActive = undefined; this.#runMediaQueue(); });
+  }
+
+  stopMediaReadAhead() {
+    this.#mediaStopped = true;
+    this.#mediaQueue.clear();
+    this.#mediaActive?.controller.abort();
+  }
+
+  async #read(path, offset, length, hint, bgmEnd = 0, track) {
     const file = this.#files.get(path);
     if (!file) throw new Error(`Unknown PAK path: ${path}`);
     integer(offset, 'read offset', 0, file.size);
     integer(length, 'read length', 0, file.size - offset);
     const output = new Uint8Array(length);
     const end = offset + length;
-    // FFmpeg can seek while probing. Fetch a wider interval only after a
-    // contiguous decoder read, and only if the interval fits the RAM cache.
+    // FFmpeg seeks while probing. Grow the movie buffer only after it has
+    // consumed contiguous data and leave room for the following window.
     let readAhead = 0;
+    let nextMovieWindow = 0;
+    if (!hint && file.kcap && this.#entryLimit) {
+      readAhead = Math.min(file.kcap.window(offset, length), this.#chunkSize, this.#byteLimit);
+    }
     if (!hint && file.movie && length) {
-      if (file.nextMovieOffset === offset && length >= 8192 && this.#entryLimit) {
-        readAhead = Math.min(256 * 1024, this.#chunkSize, this.#byteLimit);
+      const sequential = file.nextMovieOffset === offset;
+      file.movieRunBytes = sequential ? file.movieRunBytes + length : length;
+      if (!sequential) file.moviePrefetchOffset = undefined;
+      if (sequential && length >= 1024 && file.movieRunBytes >= 16 * 1024 && this.#entryLimit) {
+        readAhead = Math.min(file.movieRunBytes < 128 * 1024 ? 256 * 1024 : MiB,
+          this.#chunkSize, this.#byteLimit);
+        if (file.movieRunBytes >= 128 * 1024 && this.#entryLimit >= 2)
+          nextMovieWindow = Math.min(MiB, this.#chunkSize, Math.floor(this.#byteLimit / 2));
       }
       file.nextMovieOffset = end;
     }
@@ -180,7 +246,7 @@ export class RemotePakStore {
       // Reserve holes before awaiting I/O. Concurrent readers can join a pending
       // interval even when their requested start or end differs from its owner.
       let covering;
-      let next = Math.max(end, cursor + Math.min(readAhead, file.size - cursor));
+      let next = Math.max(end, bgmEnd, offset + Math.min(readAhead, file.size - offset));
       const consider = interval => {
         if (interval.controller?.signal.aborted || interval.key !== file.key || interval.end <= cursor) return;
         if (interval.start > cursor) next = Math.min(next, interval.start);
@@ -192,9 +258,9 @@ export class RemotePakStore {
       if (covering?.controller?.signal.aborted) continue;
       if (!covering) {
         if (hint && this.#foreground) throw new DOMException('Foreground read in progress', 'AbortError');
-        const limit = hint ? Math.min(this.#chunkSize, 512 * 1024) : this.#chunkSize;
+        const limit = hint && !hint.media ? Math.min(this.#chunkSize, 512 * 1024) : this.#chunkSize;
         const stop = cursor + Math.min(next - cursor, limit);
-        covering = this.#reserve(file, cursor, stop, stop > end, hint);
+        covering = this.#reserve(file, cursor, stop, stop > end, hint, bgmEnd && stop > end ? track : undefined);
       }
       if (hint?.picture) covering.picture = true;
       if (this.#cached.delete(covering)) this.#cached.set(covering, true);
@@ -203,12 +269,22 @@ export class RemotePakStore {
         bytes = covering.bytes ?? await covering.promise;
       } catch (error) {
         // Failed speculation must never fail an overlapping foreground read.
-        if (covering.hint && !hint) continue;
+        if (covering.hint && !hint) {
+          if (covering.media) { bgmEnd = 0; readAhead = 0; }
+          continue;
+        }
         if (!covering.speculative) throw error;
         // A server may accept the needed bytes but reject the wider range.
         // Retry with exactly the caller's request, retaining ETag validation.
-        file.movie = false;
-        readAhead = 0;
+        if (covering.bgmTrack) {
+          covering.bgmTrack.disabled = true;
+          bgmEnd = 0;
+        } else {
+          file.movie = false;
+          file.kcap = undefined;
+          readAhead = 0;
+          nextMovieWindow = 0;
+        }
         continue;
       }
       const stop = Math.min(end, covering.end);
@@ -218,6 +294,11 @@ export class RemotePakStore {
       }
       output.set(bytes.subarray(cursor - covering.start, stop - covering.start), cursor - offset);
       cursor = stop;
+      if (nextMovieWindow && cursor === end && covering.end < file.size &&
+          covering.end - end <= nextMovieWindow / 2 && file.moviePrefetchOffset !== covering.end) {
+        file.moviePrefetchOffset = covering.end;
+        this.#prefetchMedia(file, covering.end, Math.min(file.size, covering.end + nextMovieWindow));
+      }
     }
     return output;
   }
@@ -235,8 +316,8 @@ export class RemotePakStore {
     }
   }
 
-  #reserve(file, start, end, speculative, hint) {
-    const interval = { path: file.path, key: file.key, start, end, speculative, hint: !!hint,
+  #reserve(file, start, end, speculative, hint, bgmTrack) {
+    const interval = { bgmTrack, media: !!hint?.media, path: file.path, key: file.key, start, end, speculative, hint: !!hint,
       picture: hint?.picture || /(?:^|\/)(?:(?:bak|char)\.pak$|(?:bak|char)\/)/i.test(file.path),
       controller: hint ? new AbortController() : undefined };
     const cancel = () => { if (!interval.claimed) interval.controller.abort(); };
@@ -244,6 +325,7 @@ export class RemotePakStore {
     this.#pending.add(interval);
     interval.promise = this.#load(file, start, end, interval)
       .then(bytes => {
+        file.kcap?.observe(start, bytes, file.size);
         if (bytes.length <= this.#byteLimit && this.#entryLimit > 0) {
           interval.bytes = bytes;
           this.#cached.set(interval, true);
@@ -355,8 +437,8 @@ export class RemotePakStore {
         }
         return bytes;
       } catch (error) {
-        if (controller.signal.reason === timeout && (interval.hint || attempt >= this.#retries)) throw timeout;
-        if (interval.hint || error instanceof ProtocolError || attempt >= this.#retries) throw error;
+        if (controller.signal.reason === timeout && (interval.hint || interval.bgmTrack || attempt >= this.#retries)) throw timeout;
+        if (interval.hint || interval.bgmTrack || error instanceof ProtocolError || attempt >= this.#retries) throw error;
       } finally {
         signal?.removeEventListener('abort', abort);
         clearTimeout(timer);

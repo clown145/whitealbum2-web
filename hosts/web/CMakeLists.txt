@@ -10,7 +10,7 @@ file(MAKE_DIRECTORY "${site}")
 foreach(asset IN ITEMS index.html app.mjs style.css worker.mjs)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
-foreach(asset IN ITEMS remote-fs.mjs pak-bridge.mjs pak-io-worker.mjs remote-pak.mjs opfs-cache.mjs)
+foreach(asset IN ITEMS remote-fs.mjs pak-bridge.mjs pak-io-worker.mjs remote-pak.mjs bgm-read-ahead.mjs kcap-read-ahead.mjs opfs-cache.mjs)
     configure_file("${root}/platform/web/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
 

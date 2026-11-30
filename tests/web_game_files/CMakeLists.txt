@@ -13,3 +13,6 @@ target_link_options(game-files-check PRIVATE -pthread -fexceptions -sWASMFS=1 -s
     -sPTHREAD_POOL_SIZE=4 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker)
 set_target_properties(game-files-check PROPERTIES SUFFIX ".mjs")
 configure_file("${root}/platform/web/remote-pak.mjs" remote-pak.mjs COPYONLY)
+foreach(asset IN ITEMS bgm-read-ahead.mjs kcap-read-ahead.mjs)
+    configure_file("${root}/platform/web/${asset}" "${asset}" COPYONLY)
+endforeach()

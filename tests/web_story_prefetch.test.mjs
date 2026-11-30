@@ -9,7 +9,7 @@ async function until(predicate) {
     assert.ok(predicate(), 'Timed out waiting for planner');
 }
 
-function fixture(t, { predict, read, peek = asset => asset.range, idle = () => true }) {
+function fixture(t, { predict, read, peek = asset => asset.range, idle = () => true, ui = () => [] }) {
     const calls = [];
     const store = {
         idleFor: idle, prefetchStats: () => ({}),
@@ -19,7 +19,7 @@ function fixture(t, { predict, read, peek = asset => asset.range, idle = () => t
         }
     };
     const resolver = { async resolve(asset) { return asset.range; }, peek };
-    const prefetch = new StoryPrefetch(store, resolver, predict, () => []);
+    const prefetch = new StoryPrefetch(store, resolver, predict, ui);
     t.after(() => prefetch.dispose());
     const position = (offset, bytes) => prefetch.position({ scene: 'scene', bytes, offset });
     prefetch.start();
@@ -29,6 +29,74 @@ function fixture(t, { predict, read, peek = asset => asset.range, idle = () => t
 function asset(group, id, line, start, length) {
     return { group, id, line, range: { path: group, offset: start, length } };
 }
+
+function clock(t) {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    t.mock.method(performance, 'now', () => Date.now());
+    return async milliseconds => {
+        t.mock.timers.tick(milliseconds);
+        await new Promise(setImmediate);
+    };
+}
+
+test('title and return to title cause no speculative IO; active story merges gapless menu members', async t => {
+    const tick = clock(t);
+    const { calls, prefetch, position } = fixture(t, {
+        predict: () => [],
+        ui: section => section === 'settings' ? [asset('grp', 1, 0, 32, 32), asset('grp', 2, 0, 0, 32),
+            asset('grp', 3, 0, 96, 16)] : []
+    });
+    await tick(60000);
+    assert.deepEqual(calls, []);
+    position(0, new Uint8Array(1));
+    await tick(0);
+    assert.deepEqual(calls, [{path:'grp', offset:0, length:64}]);
+    assert.equal(prefetch.stats().completed, 2);
+    prefetch.position(null);
+    await tick(60000);
+    assert.equal(calls.length, 1);
+    position(0, new Uint8Array(1));
+    await tick(0);
+    assert.deepEqual(calls[1], {path:'grp', offset:96, length:16});
+});
+
+test('foreground interruptions back off the menu queue while a new story cue proceeds immediately', async t => {
+    const tick = clock(t);
+    const { calls, position } = fixture(t, {
+        predict: p => p.offset ? [asset('voice', 1, 1, 0, 100)] : [],
+        ui: section => section === 'save' ? [asset('grp', 1, 0, 0, 900000)] : [],
+        read: path => { if (path === 'grp') throw new DOMException('Demand started', 'AbortError'); }
+    });
+    await tick(2000);
+    position(0, new Uint8Array(1));
+    await tick(0);
+    assert.equal(calls.length, 1);
+    await tick(999);
+    assert.equal(calls.length, 1);
+    await tick(1);
+    assert.equal(calls.length, 2);
+    await tick(1999);
+    assert.equal(calls.length, 2);
+    position(1);
+    await tick(0);
+    assert.deepEqual(calls.map(c => [c.path,c.length]), [['grp',524288],['grp',524288],['voice',100]]);
+});
+
+test('an unavailable menu origin pauses all UI requests, then lets a different asset make progress', async t => {
+    const tick = clock(t);
+    const { calls, position } = fixture(t, {
+        predict: () => [],
+        ui: section => section === 'load' ? [asset('bad', 1, 0, 0, 32), asset('good', 2, 0, 0, 32)] : [],
+        read: path => { if (path === 'bad') throw new Error('HTTP 503'); }
+    });
+    await tick(2000);
+    position(0, new Uint8Array(1));
+    await tick(0);
+    await tick(29999);
+    assert.deepEqual(calls.map(c => c.path), ['bad']);
+    await tick(1);
+    assert.deepEqual(calls.map(c => c.path), ['bad','good']);
+});
 
 test('ten adjacent upcoming voices share a single interval and repeated hints reuse progress', async t => {
     const bytes = new Uint8Array([1]);

@@ -140,7 +140,7 @@ launcher.addEventListener('submit', async event => {
     starting = true;
     try { localStorage.setItem('wa2-language', language.value); } catch { /* Optional preference. */ }
     byId('settings').disabled = true;
-    let audio, widgets, prefetch, enteredFactory = false, gameError, sessionEnded = false;
+    let audio, widgets, prefetch, store, enteredFactory = false, gameError, sessionEnded = false;
 
     const visibility = () => prefetch?.setVisible(!document.hidden);
 
@@ -149,6 +149,7 @@ launcher.addEventListener('submit', async event => {
         sessionEnded = true;
         document.removeEventListener('visibilitychange', visibility);
         prefetch?.dispose();
+        store?.stopMediaReadAhead();
         status(message);
         if (audio && audio.state !== 'closed') audio.close().catch(() => {});
         widgets?.dispose();
@@ -183,7 +184,8 @@ launcher.addEventListener('submit', async event => {
         ]);
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
-        const store = new RemotePakStore(manifest, { persistentCache: new OpfsRangeCache(), movieReadAhead: true });
+        store = new RemotePakStore(manifest, { persistentCache: new OpfsRangeCache(),
+            movieReadAhead: true, bgmReadAhead: true, archiveReadAhead: true });
         try {
             const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: language.value });
             prefetch = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);

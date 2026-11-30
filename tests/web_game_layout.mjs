@@ -8,7 +8,8 @@ const { chromium } = createRequire(resolve('build/web-test-deps/package.json'))(
 const assets = new Map(Object.entries({
     '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
     '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
-    '/opfs-cache.mjs': 'platform/web/opfs-cache.mjs'
+    ...Object.fromEntries(['bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
+        'story-prefetch', 'story-prediction'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
 }));
 const fakeModule = `export default async function(options) {
     window.fixture = options;

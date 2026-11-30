@@ -46,6 +46,9 @@ export class StoryPrefetch {
     #closed = false;
     #visible = true;
     #movieUntil = 0;
+    #resumeAfterDemand = 0;
+    #uiRetryAt = 0;
+    #uiRetryDelay = 0;
     #started = 0;
     #counters = { positions: 0, candidates: 0, completed: 0, batches: 0, errors: 0, storyBytes: 0, uiBytes: 0 };
 
@@ -134,7 +137,7 @@ export class StoryPrefetch {
     }
 
     #schedule(delay) {
-        if (!this.#enabled || !this.#visible || this.#active || this.#closed) return;
+        if (!this.#enabled || !this.#bytes?.length || !this.#visible || this.#active || this.#closed) return;
         clearTimeout(this.#timer);
         this.#timer = setTimeout(() => { void this.#tick(); }, delay);
     }
@@ -175,28 +178,33 @@ export class StoryPrefetch {
         const entry = await this.#resolve(first, signal);
         if (!entry) return;
         const { path, offset } = entry.range;
-        const start = offset + entry.done;
+        let start = offset + entry.done;
         const voice = first.asset.group === 'voice';
-        const budget = Math.min(active.ui ? chunk : this.#remaining, voice ? voiceBatch : chunk,
+        const budget = active.ui ? voiceBatch : Math.min(this.#remaining, voice ? voiceBatch : chunk,
             entry.blockSize ?? Infinity);
         let length = Math.min(entry.target - entry.done, budget);
         if (length <= 0) return;
         const parts = [[entry, length]];
-        // Merge only gapless members encountered in playback order. A later
-        // voice cannot jump the queue ahead of a nearer image or sound.
-        if (voice && length === entry.target - entry.done) {
+        // Only merge known ranges. UI lookup order sometimes runs backwards
+        // through a single archive. Speech stays in forward playback order.
+        if ((voice || active.ui) && length === entry.target - entry.done) {
             for (const job of jobs.slice(index + 1)) {
-                if (job.asset.group !== 'voice' || !this.#pending(job) || length === budget) break;
-                if (job.asset.line > 5 && !this.#store.idleFor(180, 1500)) break;
-                active.keys.push(job.key);
+                if (length === budget || (!active.ui && job.asset.group !== 'voice')) break;
+                if (!this.#pending(job)) {
+                    if (active.ui) continue;
+                    break;
+                }
+                if (!active.ui && job.asset.line > 5 && !this.#store.idleFor(180, 1500)) break;
                 let next;
                 try { next = await this.#resolve(job, signal, true); }
                 catch {
                     signal.throwIfAborted();
                     break;
                 }
-                if (!next || next.done || next.range.path !== path || next.range.offset !== start + length ||
-                    next.target > budget - length) break;
+                if (!next || next.done || next.range.path !== path || next.target > budget - length) break;
+                if (active.ui && next.range.offset + next.target === start) start = next.range.offset;
+                else if (next.range.offset !== start + length) break;
+                active.keys.push(job.key);
                 length += next.target;
                 parts.push([next, next.target]);
             }
@@ -210,6 +218,11 @@ export class StoryPrefetch {
         if (parts.length > 1) ++this.#counters.batches;
         for (const [part, bytes] of parts) {
             part.done += bytes;
+            if (part.blockSize) {
+                // Grow back after a successful piece on a congested connection.
+                part.blockSize = Math.min(voice ? voiceBatch : chunk, part.blockSize * 2);
+                part.interruptDelay = 0;
+            }
             if (part.done === part.target) {
                 part.finished = true;
                 ++this.#counters.completed;
@@ -218,7 +231,9 @@ export class StoryPrefetch {
     }
 
     async #tick() {
-        if (this.#active || this.#closed || !this.#visible) return;
+        // The title and its options already load via ordinary game reads.
+        // Only warm story/UI assets while the game reports an active script.
+        if (this.#active || this.#closed || !this.#bytes?.length || !this.#visible) return;
         let jobs = this.#jobs;
         let index = this.#remaining > 0 ? jobs.findIndex(job => this.#pending(job)) : -1;
         const ui = index < 0;
@@ -227,6 +242,8 @@ export class StoryPrefetch {
             if ([...this.#recent.values()].some(entry => entry.retryAt > now())) this.#schedule(2000);
             return;
         }
+        const delay = Math.max(this.#resumeAfterDemand, ui ? this.#uiRetryAt : 0) - now();
+        if (delay > 0) { this.#schedule(delay); return; }
         const near = !ui && jobs[index].asset.line <= 5;
         // Streaming music can issue a small demand several times a second.
         // Use the gaps between those reads without delaying game startup.
@@ -240,16 +257,24 @@ export class StoryPrefetch {
         this.#active = active;
         try {
             await this.#fill(jobs, index, active);
+            if (ui) this.#uiRetryDelay = 0;
         } catch (error) {
             if (!active.controller.signal.aborted) {
                 const entry = this.#record(jobs[index].key);
-                if (error?.name === 'AbortError') {
-                    // Repeated interruptions on a slow connection should cost
-                    // smaller partial transfers on the next attempt.
-                    entry.blockSize = Math.max(32 * KiB, (entry.blockSize ?? chunk) / 2);
-                } else {
+                const interrupted = error?.name === 'AbortError';
+                if (ui) {
+                    // A foreground sound or a sick origin affects the entire
+                    // menu queue: trying the next atlas immediately only adds traffic.
+                    this.#uiRetryDelay = Math.min(60000, Math.max(interrupted ? 1000 : 30000, this.#uiRetryDelay * 2));
+                    this.#uiRetryAt = now() + this.#uiRetryDelay;
+                } else if (interrupted) {
+                    entry.interruptDelay = Math.min(2000, Math.max(200, (entry.interruptDelay ?? 0) * 2));
+                    this.#resumeAfterDemand = now() + entry.interruptDelay;
+                    entry.blockSize = Math.max(64 * KiB, (entry.blockSize ?? chunk) / 2);
+                }
+                if (!interrupted) {
                     ++this.#counters.errors;
-                    entry.retryAt = now() + 30000;
+                    entry.retryAt = now() + (ui ? this.#uiRetryDelay * 2 : 30000);
                 }
             }
         } finally {

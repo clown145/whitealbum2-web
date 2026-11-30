@@ -153,6 +153,44 @@ test('movie read-ahead stops at a pending range and joins overlapping reads', as
     assert.deepEqual(requests, [[64 * KiB, 80 * KiB], [0, 16 * KiB], [16 * KiB, 64 * KiB]]);
 });
 
+test('an active movie starts fetching the next window before playback reaches it', async () => {
+    let started, release;
+    const requested = new Promise(resolve => { started = resolve; });
+    const network = new Promise(resolve => { release = resolve; });
+    const { read, requests, store } = movieFixture({ onFetch: start => {
+        if (start === 272 * KiB) { started(); return network; }
+    } });
+    for (let at = 0; at < 128 * KiB; at += 16 * KiB) await read(at, 16 * KiB);
+    await requested;
+    assert.deepEqual(requests, [[0, 16 * KiB], [16 * KiB, 272 * KiB], [272 * KiB, movieBytes.length]]);
+    await read(128 * KiB, 16 * KiB);
+    release();
+    await read(272 * KiB, 16 * KiB);
+    assert.equal(requests.length, 3);
+    store.stopMediaReadAhead();
+});
+
+test('KCAP header, member probe and trailing stdio refill share bounded ranges', async () => {
+    const size = 400 * KiB;
+    const data = Buffer.alloc(size);
+    data.write('KCAP'); data.writeUInt32LE(2, 12);
+    data.writeUInt32LE(100 * KiB, 16 + 36); data.writeUInt32LE(80 * KiB, 16 + 40);
+    data.writeUInt32LE(180 * KiB, 60 + 36); data.writeUInt32LE(16 * KiB, 60 + 40);
+    const file = { path:'IC/grp.pak', url:'https://example.test/grp.pak', size, etag };
+    const calls = [];
+    const store = new RemotePakStore({ version:1, files:[file] }, { archiveReadAhead:true, fetch: async (_, options) => {
+        const [start, end] = rangeRequest(options);
+        calls.push([start, end]);
+        return new Response(data.subarray(start, end), { status:206,
+            headers:{ ETag:etag, 'Content-Range':`bytes ${start}-${end - 1}/${size}` } });
+    } });
+    for (const [start, length] of [[0,15], [15,1024], [100 * KiB,7], [100 * KiB + 7, 1024],
+                                  [100 * KiB + 1031, 80 * KiB - 1032], [180 * KiB - 1, 1024], [300 * KiB, 4]]) {
+        assert.deepEqual(Buffer.from(await store.read(file.path,start,length)), data.subarray(start,start+length));
+    }
+    assert.deepEqual(calls, [[0,32 * KiB], [100 * KiB,180 * KiB + 1023], [300 * KiB,300 * KiB + 4]]);
+});
+
 test('a failed movie window retries only needed bytes and preserves ETag enforcement', async () => {
     const { read, requests, store } = movieFixture({ onFetch: (start, end) => {
         if (end - start > 16 * KiB) return new Response(null, { status: 416 });
