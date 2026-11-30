@@ -31,6 +31,10 @@
               <h1 id="game-title" lang="en" aria-label="WHITE ALBUM2"><span>WHITE</span> <span>ALBUM<i>2</i></span></h1>
               <button type="submit" id="start-game"><span class="play-symbol" aria-hidden="true"></span><span id="start-label">开始游戏</span><span class="button-arrow" aria-hidden="true">→</span></button>
               <p id="launch-notice" role="status"></p>
+              <div id="startup-progress" hidden>
+                <progress id="startup-meter" aria-label="准备开场资源"></progress>
+                <span id="startup-bytes" aria-hidden="true"></span>
+              </div>
             </div>
             <figure class="record-set">
               <div class="vinyl" aria-hidden="true"></div>
@@ -43,23 +47,20 @@
     </section>
     <section id="stage" aria-label="游戏" hidden>
       <canvas id="canvas" width="1280" height="720" aria-label="游戏画面" tabindex="0"></canvas>
+      <p id="rotate-hint">横持手机可放大游戏画面</p>
       <div id="wa2-widgets">
         <button type="button" id="menu-dismiss" aria-label="关闭游戏菜单" tabindex="-1" hidden></button>
         <div id="menu-dock">
-          <button type="button" id="menu-toggle" aria-controls="menu-panel" aria-expanded="false">菜单</button>
+          <button type="button" id="menu-toggle" aria-controls="menu-panel" aria-expanded="false"><span aria-hidden="true" class="menu-icon"></span>菜单</button>
           <div id="menu-panel" hidden>
             <div id="game-menus"></div>
+            <button type="button" id="touch-secondary">游戏右键</button>
             <button type="button" id="open-settings">启动设置</button>
           </div>
         </div>
       </div>
+      <p id="status" role="status"></p>
     </section>
-    <p id="status" role="status"></p>
-    <dialog id="return-dialog" aria-labelledby="return-title">
-      <h2 id="return-title">返回启动设置？</h2>
-      <p>当前游戏将关闭。已保存的进度会保留。</p>
-      <form method="dialog"><button value="stay" autofocus>继续游戏</button><button value="return">返回设置</button></form>
-    </dialog>
   </main>
 </body>
 </html>

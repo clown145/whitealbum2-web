@@ -85,7 +85,11 @@ class BrowserWidgets final : public Widgets {
 public:
     BrowserWidgets() { invoke("connect"); }
     ~BrowserWidgets() override { try { invoke("disconnect"); } catch (...) {} }
-    void parent(SDL_Window*, std::uint32_t) override {}
+    void parent(SDL_Window*, std::uint32_t owner) override { invoke("parent", owner); }
+    bool presentation_mode(bool windowed) override { invoke("presentationMode", windowed); return true; }
+    void menu_command(std::uint32_t owner, std::uint32_t command) override {
+        invoke("nativeCommand", owner, std::to_string(command));
+    }
     void create(const DialogState& value) override { invoke("create", value.token, json::dialog(value)); }
     void update(const DialogState& value) override { invoke("update", value.token, json::dialog(value)); }
     void destroy(std::uint32_t token) override {
@@ -128,8 +132,12 @@ ShellServices native_shell_services(const std::filesystem::path&) {
         [](const FileRequest&) -> std::optional<std::filesystem::path> {
             throw std::runtime_error("Browser host cannot return a native file or folder path");
         },
-        [](std::u16string_view, std::u16string_view) -> bool {
-            throw std::runtime_error("External shell activation is unsupported in the browser host");
+        [](std::u16string_view target, std::u16string_view verb) -> bool {
+            // Main's Help menu calls ShellExecuteA for this fixed homepage.
+            if (verb != u"open" || target != u"http://leaf.aquaplus.jp/") return false;
+            return MAIN_THREAD_EM_ASM_INT({
+                return Module['wa2Widgets']?.offerLeafHomepage() ? 1 : 0;
+            });
         }
     };
 }

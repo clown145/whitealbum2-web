@@ -1,21 +1,38 @@
 // Exercise the real launcher/CSS with a synthetic game module and resource manifest.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-const { chromium } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
+import { tmpdir } from 'node:os';
+import { checkMobilePlay } from './web_mobile_play.mjs';
+const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
 const assets = new Map(Object.entries({
     '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
     '/winter-studio.webp': 'hosts/web-game/winter-studio.webp',
     '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
-    ...Object.fromEntries(['bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
+    ...Object.fromEntries(['window-menu', 'game-viewport', 'startup-bundles', 'bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
         'story-prefetch', 'story-prediction'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
 }));
 const fakeModule = `export default async function(options) {
     window.fixture = options;
     const ui = options.wa2Widgets;
-    ui.connect((...args) => { window.lastCommand = args[3]; });
+    ui.connect((...args) => {
+        window.lastCommand = args[3];
+        if (args[2] === 0x10) ui.messageBox(4, {title:'退出确认',text:'结束游戏？'});
+    }, async result => {
+        if (result === 6) {
+            const root = await navigator.storage.getDirectory();
+            const handle = await root.getFileHandle('fixture-save',{create:true});
+            const file = await handle.createWritable();
+            await file.write('save-closed');
+            await file.close();
+            options.onExit(0);
+        }
+    });
+    ui.parent(1);
     ui.menu(1, ['File','View','Settings','Help'].map((text, id) => ({text, id, state:0, type:0,
         children:[{text:'Fixture command', id:41 + id, type:0, state:0, children:[]}]})));
     options.wa2HostEvent('frame','1');
@@ -41,11 +58,18 @@ const server = createServer(async (req, res) => {
 });
 await new Promise(ok => server.listen(0, '127.0.0.1', ok));
 const url = 'http://127.0.0.1:' + server.address().port;
-let browser;
+let browser, profileRoot, tlsRoot, secureServer;
+const persistentContexts=[];
 try {
-    browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
+    if (process.env.WEBKIT === '1') profileRoot = await mkdtemp(resolve(tmpdir(),'wa2-webkit-layout-'));
+    else browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
     async function pageFor(options) {
-        const context = await browser.newContext(options);
+        // The private WebKit context disables OPFS. Use a fresh disposable
+        // persistent profile to test the same storage API as a normal session.
+        const context = profileRoot
+            ? await webkit.launchPersistentContext(resolve(profileRoot,'device-' + persistentContexts.length), {headless:true,...options})
+            : await browser.newContext(options);
+        if (profileRoot) persistentContexts.push(context);
         await context.addInitScript(() => { window.AudioContext = class { resume() {} async close() {} }; });
         return context.newPage();
     }
@@ -78,7 +102,8 @@ try {
     assert.equal(manifestRequests.length, 0);
     await page.setViewportSize({width:960,height:640});
     await page.locator('#launcher button').click();
-    await page.waitForFunction(() => !document.querySelector('#settings').disabled && document.querySelector('#launch-notice').textContent.includes('503'));
+    await page.waitForFunction(() => !document.querySelector('#settings').disabled && document.querySelector('#launch-notice').textContent);
+    assert.match(await page.locator('#launch-notice').textContent(), /503/);
     await page.locator('#language').selectOption('ja-JP');
     await page.locator('#launcher button').click();
     await page.waitForFunction(() => !!window.fixture);
@@ -122,13 +147,18 @@ try {
     assert(await page.locator('#canvas').evaluate(node => node === document.activeElement));
     await openByKeyboard();
     await page.locator('#open-settings').click();
-    await page.getByRole('button', {name:'继续游戏'}).click();
+    await page.getByRole('button', {name:'No', exact:true}).click();
     assert(!await page.locator('#launch-screen').isVisible());
     await page.waitForFunction(() => document.activeElement === document.querySelector('#canvas'));
     await openByKeyboard();
     await page.locator('#open-settings').click();
-    await Promise.all([page.waitForNavigation(),page.locator('#return-dialog [value=return]').click()]);
+    await Promise.all([page.waitForNavigation(),page.getByRole('button',{name:'Yes',exact:true}).click()]);
     assert.equal(await page.locator('#language').inputValue(),'ja-JP');
+    assert.equal(await page.evaluate(async () => {
+        const root = await navigator.storage.getDirectory();
+        const handle = await root.getFileHandle('fixture-save');
+        return (await handle.getFile()).text();
+    }), 'save-closed');
     assert.equal(new URL(page.url()).searchParams.get('manifest'),override);
     assert(preferenceWrites.some(([key]) => key === 'wa2-language'));
     assert(!JSON.stringify(preferenceWrites).includes('private'));
@@ -154,27 +184,35 @@ try {
     await touch.evaluate(() => window.fixture.wa2Widgets.destroy(7));
     await touch.touchscreen.tap(120,440);
     assert(!await panel.isVisible());
-    const production = await pageFor({viewport:{width:1024,height:720}});
-    const deployedOrigin = 'https://launcher.example.test';
+    await checkMobilePlay(touch);
+    const production = await pageFor({viewport:{width:1024,height:720},ignoreHTTPSErrors:true});
+    // The fully qualified localhost name resolves to the real loopback server
+    // and falls outside the launcher's three explicit development hosts.
+    // WebKit needs HTTPS and real response headers for this origin to be isolated.
+    tlsRoot = await mkdtemp(resolve(tmpdir(),'wa2-layout-https-'));
+    const key=resolve(tlsRoot,'key.pem'), cert=resolve(tlsRoot,'cert.pem');
+    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-days','1','-nodes',
+        '-subj','/CN=localhost','-keyout',key,'-out',cert],{stdio:'ignore'});
+    secureServer = createHttpsServer({key:await readFile(key),cert:await readFile(cert)},server.listeners('request')[0]);
+    await new Promise(ok=>secureServer.listen(0,'127.0.0.1',ok));
+    const deployedOrigin = 'https://localhost.:' + secureServer.address().port;
     const external = [];
-    await production.route('**/*', async route => {
-        const target = new URL(route.request().url());
-        if (target.origin !== deployedOrigin) { external.push(target.origin); return route.abort(); }
-        const response = await route.fetch({url:url + target.pathname + target.search});
-        return route.fulfill({response});
-    });
+    await production.route('https://example.invalid/**', route => { external.push(new URL(route.request().url()).origin); return route.abort(); });
     await production.goto(deployedOrigin + '/?manifest=https%3A%2F%2Fexample.invalid%2Fprivate.json&keep=1#anchor');
     await production.waitForURL(deployedOrigin + '/?keep=1#anchor');
     await production.locator('#start-game').click();
-    await production.waitForFunction(() => !!window.fixture);
+    await production.waitForFunction(() => !!window.fixture || (!document.querySelector('#settings').disabled && document.querySelector('#launch-notice').textContent));
+    assert(await production.evaluate(() => !!window.fixture), await production.locator('#launch-notice').textContent());
     assert.deepEqual(external,[]);
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
-    await production.evaluate(() => window.fixture.onExit(0));
-    await production.locator('#start-game').getByText('返回启动设置').waitFor();
-    await Promise.all([production.waitForNavigation(),production.locator('#start-game').click()]);
+    await Promise.all([production.waitForNavigation(),production.evaluate(() => window.fixture.onExit(0))]);
     assert.equal(await production.locator('#start-label').textContent(),'开始游戏');
-    console.log('Passed responsive sleeve and launch controls, production same-origin manifest, local override and retry, language, canvas and four-menu keyboard/mouse/touch checks.');
+    console.log('Passed launcher, same-origin manifest, retry, saved settings and OPFS exit, game menus, mobile rotation, safe areas, touch mapping and keyboard-sized dialogs.');
 } finally {
     await browser?.close();
+    for (const context of persistentContexts) await context.close();
+    if (profileRoot) await rm(profileRoot,{recursive:true,force:true});
+    if (secureServer) await new Promise(ok => secureServer.close(ok));
+    if (tlsRoot) await rm(tlsRoot,{recursive:true,force:true});
     await new Promise(ok => server.close(ok));
 }

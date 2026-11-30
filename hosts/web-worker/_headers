@@ -9,3 +9,7 @@
 
 /wa2-game.wasm
   Content-Type: application/wasm
+
+/startup/*.bin
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable

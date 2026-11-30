@@ -23,14 +23,42 @@ function iconUrl(icon) {
   return URL.createObjectURL(new Blob([image], { type: 'image/x-icon' }));
 }
 
-export function createBrowserWidgets(mount) {
+export function createBrowserWidgets(mount, createWindowMenu) {
   if (!mount?.ownerDocument) throw new Error('Browser widgets require a DOM mount element');
   const doc = mount.ownerDocument;
   const element = tag => doc.createElement(tag);
   const menus = new Map();
   const dialogs = new Map();
   const controls = new Map();
-  let sink, reply, activeMessage;
+  let sink, reply, activeMessage, mainWindow, help, closeRequested = false;
+  const windowMenu = createWindowMenu?.(id => {
+    if (mainWindow) message(mainWindow, wmCommand, id);
+  });
+  function requestClose() {
+    if (mainWindow && sink) message(mainWindow, wmClose);
+    else closeRequested = true;
+  }
+  function offerLeafHomepage() {
+    if (!sink) return false;
+    if (!help) {
+      help = element('div');
+      help.className = 'wa2-window-prompt';
+      const link = element('a'), dismiss = element('button');
+      link.href = 'https://leaf.aquaplus.jp/';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = '打开 Leaf 官方网站';
+      dismiss.type = 'button';
+      dismiss.textContent = '关闭';
+      const clear = () => { help?.remove(); help = undefined; };
+      link.addEventListener('click', clear);
+      dismiss.addEventListener('click', clear);
+      help.append(link, dismiss);
+      mount.append(help);
+    }
+    help.querySelector('a').focus();
+    return true;
+  }
 
   function message(owner, msg, wp = 0, lp = 0) {
     sink?.(0, owner, msg, wp, lp, 0, 0, '');
@@ -196,14 +224,16 @@ export function createBrowserWidgets(mount) {
   function create(token, model) {
     if (dialogs.has(token)) throw new Error('Duplicate browser dialog ' + token);
     const node = element('dialog'), heading = element('h2'), close = element('button'), body = element('div');
+    const bar = element('header'), viewport = element('div');
     node.tabIndex = -1;
-    Object.assign(node.style, { position: 'fixed', top: '5vh', zIndex: '1001', maxWidth: '92vw',
-      maxHeight: '88vh', overflow: 'auto', font: '14px system-ui', boxSizing: 'border-box' });
-    body.style.position = 'relative';
+    node.className = 'wa2-model-dialog';
+    heading.id = 'wa2-dialog-title-' + token;
+    node.setAttribute('aria-labelledby', heading.id);
+    bar.className = 'wa2-dialog-heading';
+    viewport.className = 'wa2-dialog-viewport';
     close.type = 'button';
     close.textContent = '×';
     close.setAttribute('aria-label', '关闭');
-    close.style.float = 'right';
     close.onclick = () => message(token, wmClose);
     node.oncancel = event => { event.preventDefault(); message(token, wmClose); };
     node.onkeydown = event => {
@@ -216,13 +246,16 @@ export function createBrowserWidgets(mount) {
       event.stopPropagation();
     };
     node.onkeypress = node.onkeyup = event => event.stopPropagation();
-    node.append(close, heading, body);
+    bar.append(heading, close);
+    viewport.append(body);
+    node.append(bar, viewport);
     mount.append(node);
     dialogs.set(token, { token, node, heading, body, items: new Map() });
     try { update(token, model); } catch (error) { destroy(token); throw error; }
   }
 
   function menu(owner, items) {
+    windowMenu?.observe(items);
     menus.get(owner)?.remove();
     menus.delete(owner);
     if (!items.length) return;
@@ -249,12 +282,12 @@ export function createBrowserWidgets(mount) {
         } else {
           const button = element('button');
           button.type = 'button';
-          button.disabled = disabled;
+          button.disabled = disabled || windowMenu?.enabled(item.id) === false;
           button.textContent = text;
           button.onclick = () => {
             for (const group of nav.querySelectorAll('details[open]')) group.open = false;
             nav.dispatchEvent(new Event('wa2-menu-command', { bubbles: true }));
-            message(owner, wmCommand, item.id);
+            if (!windowMenu?.command(item.id)) message(owner, wmCommand, item.id);
           };
           parent.append(button);
         }
@@ -270,11 +303,14 @@ export function createBrowserWidgets(mount) {
     const ids = sets[flags & 15];
     if (!ids || !reply || activeMessage) throw new Error('Unsupported or nested browser message box');
     const dialog = element('dialog'), heading = element('h2'), body = element('p');
+    const actions = element('div');
+    actions.className = 'wa2-dialog-actions';
+    dialog.className = 'wa2-message-dialog';
     heading.textContent = model.title;
     body.textContent = model.text;
     body.style.whiteSpace = 'pre-wrap';
     dialog.setAttribute('aria-label', model.title);
-    dialog.append(heading, body);
+    dialog.append(heading, body, actions);
     const defaultId = ids[(flags >>> 8) & 3] ?? ids[0];
     const cancel = ids.includes(2) ? 2 : ids.length === 1 ? ids[0] : 0;
     let defaultButton;
@@ -290,7 +326,7 @@ export function createBrowserWidgets(mount) {
       button.type = 'button';
       button.textContent = captions[id];
       button.onclick = () => finish(id);
-      dialog.append(button);
+      actions.append(button);
       if (id === defaultId) defaultButton = button;
     }
     dialog.onkeydown = dialog.onkeypress = dialog.onkeyup = event => event.stopPropagation();
@@ -308,8 +344,12 @@ export function createBrowserWidgets(mount) {
   }
   function disconnect() {
     if (activeMessage) activeMessage(-1);
+    help?.remove();
+    help = undefined;
     sink = undefined;
     reply = undefined;
+    mainWindow = undefined;
+    closeRequested = false;
     for (const token of [...dialogs.keys()]) destroy(token);
     for (const nav of menus.values()) nav.remove();
     menus.clear();
@@ -320,7 +360,15 @@ export function createBrowserWidgets(mount) {
       sink = callback;
       reply = messageResult;
     },
-    create, update, destroy, show, menu, messageBox, disconnect, dispose: disconnect,
+    parent(owner) {
+      mainWindow = owner;
+      if (closeRequested && owner) { closeRequested = false; requestClose(); }
+    },
+    requestClose, offerLeafHomepage,
+    nativeCommand(owner, id) { if (owner === mainWindow) windowMenu?.command(id, true); },
+    presentationMode(windowed) { windowMenu?.initialPresentation(!!windowed); },
+    create, update, destroy, show, menu, messageBox, disconnect,
+    dispose() { disconnect(); windowMenu?.dispose(); },
     title(token, text) { getDialog(token).heading.textContent = text; },
     focus(token) {
       const input = controls.get(token)?.input ?? getDialog(token).node;

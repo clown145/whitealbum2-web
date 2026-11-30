@@ -109,7 +109,7 @@ public:
     bool limit_60_fps()const noexcept override{return options.limit_60_fps;}
     SDL_Window* acquire(std::uint32_t source,std::uint32_t width,std::uint32_t height,bool windowed)override{enter();if(!window || source!=id)throw std::runtime_error("unknown source render window");
         const auto extent=backbuffer_size(source,width,height,windowed);if(!extent)throw std::runtime_error("invalid source backbuffer dimensions");render_extent=*extent;
-        if(!options.mobile && !windowed && SDL_SetWindowFullscreen(window,SDL_WINDOW_FULLSCREEN_DESKTOP))throw std::runtime_error(SDL_GetError());return window;}
+        if(!options.widgets->presentation_mode(windowed) && !options.mobile && !windowed && SDL_SetWindowFullscreen(window,SDL_WINDOW_FULLSCREEN_DESKTOP))throw std::runtime_error(SDL_GetError());return window;}
     void frame_submitted()override{if(options.frame_submitted)options.frame_submitted();}
     void movie_frame_submitted(std::string_view name,std::int64_t time_us,int width,int height)override{
         frame_submitted();
@@ -156,6 +156,7 @@ public:
         if(SDL_ShowMessageBox(&data,&selected))throw std::runtime_error(SDL_GetError());return selected<0?2u:std::uint32_t(selected);}
     void create_dialog(const DialogState& value)override{enter();dialogs.emplace(value.token,value);options.widgets->create(value);}
     void update_dialog(const DialogState& value)override{enter();dialogs.at(value.token)=value;options.widgets->update(value);}
+    void menu_command(std::uint32_t target,std::uint32_t command)override{if(target==id && window)options.widgets->menu_command(target,command);}
     void menu(std::uint32_t target,const MenuTemplate& value)override{enter();if(popups.contains(target))return;options.widgets->menu(target,value);}
 };
 }

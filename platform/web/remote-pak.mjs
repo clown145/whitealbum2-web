@@ -100,6 +100,7 @@ export class RemotePakStore {
   #waiters = [];
   #fetch;
   #persistent;
+  #startup;
   #chunkSize;
   #byteLimit;
   #entryLimit;
@@ -116,10 +117,23 @@ export class RemotePakStore {
       const audio = audioEnabled ? createAudioReadAhead(file.path, file.size, !!options.audioReadAhead) : undefined;
       const kcap = !audio && options.archiveReadAhead ? createResourceReadAhead(file.path, file.size) : undefined;
       this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]), movie, kcap, audio, musicBank });
+      // The VM may go straight to a saved scene, probing individual directory
+      // rows instead of reading the full table. Give the parser the verified
+      // contiguous prefix up front. Its observe() ignores bytes past the table.
+      const parser = audio ?? kcap;
+      if (options.startupCache && parser && /\.pak$/i.test(file.path)) {
+        for (let cursor = 0; cursor < file.size;) {
+          const span = options.startupCache.lookup(file, cursor, file.size);
+          if (span?.start !== cursor || !span.bytes.length) break;
+          parser.observe(cursor, span.bytes, file.size);
+          cursor += span.bytes.length;
+        }
+      }
     }
     this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
     if (typeof this.#fetch !== 'function') throw new TypeError('A fetch implementation is required');
     this.#persistent = options.persistentCache;
+    this.#startup = options.startupCache;
     this.#chunkSize = integer(options.maxRangeBytes ?? MiB, 'maxRangeBytes', 1, 16 * MiB);
     this.#byteLimit = integer(options.maxCacheBytes ?? 16 * MiB, 'maxCacheBytes', 0);
     this.#entryLimit = integer(options.maxCacheEntries ?? 512, 'maxCacheEntries', 0);
@@ -286,6 +300,21 @@ export class RemotePakStore {
       // interval even when their requested start or end differs from its owner.
       let covering;
       let next = Math.max(end, audioEnd, offset + Math.min(readAhead, file.size - offset));
+      // Startup bundles are verified against the mounted object's identity
+      // and outlive the ordinary LRU. Copy a hit directly or stop the next
+      // range at its boundary, including for speculative reads.
+      const bundled = this.#startup?.lookup(file, cursor, next);
+      if (bundled) {
+        if (bundled.start === cursor) {
+          const part = bundled.bytes.subarray(0, Math.min(end - cursor, bundled.bytes.length));
+          output.set(part, cursor - offset);
+          file.audio?.observe(cursor, part);
+          file.kcap?.observe(cursor, part, file.size);
+          cursor += part.length;
+          continue;
+        }
+        next = Math.min(next, bundled.start);
+      }
       const wide = audioEnd > end || readAhead > length || hint?.member || hint?.media;
       const consider = (interval, pending) => {
         if (interval.controller?.signal.aborted || interval.key !== file.key || interval.end <= cursor) return;

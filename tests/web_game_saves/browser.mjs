@@ -1,4 +1,4 @@
-// The same temporary Chromium profile is closed between each phase.
+// The same temporary browser profile is closed between each phase.
 // Only the AOT save routines run, with synthetic slot data and a constructed script archive.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -7,15 +7,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { serveWebPak } from '../../scripts/serve_web_pak.mjs';
 
-const { chromium } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
+const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
+const engine = process.env.WEBKIT === '1' ? webkit : chromium;
 const server = await serveWebPak(resolve(process.argv[2] || 'build/web-game/save-check'));
 const profile = await mkdtemp(join(tmpdir(), 'wa2-browser-save-check-'));
 const snapshots = [];
 try {
     for (const phase of ['write', 'update', 'read']) {
-        const context = await chromium.launchPersistentContext(profile, {
-            headless: true, executablePath: process.env.CHROME_BIN || undefined,
-            args: ['--disable-dev-shm-usage']
+        const context = await engine.launchPersistentContext(profile, {
+            headless: true, viewport: {width:390, height:844}, hasTouch:true, isMobile:true,
+            ...(engine === chromium && {executablePath:process.env.CHROME_BIN || undefined, args:['--disable-dev-shm-usage']})
         });
         try {
             const page = await context.newPage();
@@ -80,7 +81,7 @@ try {
     assert.deepEqual(snapshots[0].quick, snapshots[1].quick);
     assert.deepEqual(snapshots[0].d3dIni, snapshots[1].d3dIni);
     assert.deepEqual(snapshots[1], snapshots[2]);
-    console.log('Passed original manual/quick serialization, thumbnails, restored scene fields, script positions, variables and INI updates across Chromium process restarts.');
+    console.log('Passed original manual/quick serialization, thumbnails, restored scene fields, script positions, variables and INI updates across ' + engine.name() + ' process restarts.');
 } finally {
     await server.close();
     await rm(profile, {recursive: true, force: true});

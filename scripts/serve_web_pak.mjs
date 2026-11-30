@@ -121,8 +121,10 @@ export async function serveWebPak(site, { port = 0, onRequest = () => {}, localR
                 return res.end(req.method === "GET" ? bytes.subarray(start, endExclusive) : undefined);
             }
             const name = pathname === "/" ? "index.html" : pathname.slice(1);
-            const type = contentTypes.get(extname(name));
-            if (!type || !/^[a-zA-Z0-9_.-]+$/.test(name)) return end(404);
+            let type = contentTypes.get(extname(name));
+            if (game && name === 'startup/index.json') type = 'application/json';
+            else if (game && /^startup\/[0-9a-f]{64}\.bin$/.test(name)) type = 'application/octet-stream';
+            else if (!type || !/^[a-zA-Z0-9_.-]+$/.test(name)) return end(404);
             const file = await realpath(resolve(root, name));
             if (!file.startsWith(root + sep)) return end(404);
             const info = await stat(file);

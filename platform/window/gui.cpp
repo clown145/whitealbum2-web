@@ -50,7 +50,9 @@ class Gui final:public wr::GuiBackend {
     void bind(const char* name,unsigned count,std::function<U32(Args)> fn,U32 failure=0,const char* dll="user32.dll"){
         wr::port::api(p,dll,name,count,[this,fn=std::move(fn),failure](Process&,Args a){enter();try{return fn(a);}catch(const Invalid& error){p.set_error(error.code);return failure;}});
     }
-    U32 call(U32 procedure,U32 id,U32 message,U32 wp,U32 lp){if(!procedure)return default_message(id,message,wp,lp);++callbacks;
+    U32 call(U32 procedure,U32 id,U32 message,U32 wp,U32 lp){
+        if(message==WM_COMMAND && lp==0 && (wp>>16)<=1)host->menu_command(id,wp&65535u);
+        if(!procedure)return default_message(id,message,wp,lp);++callbacks;
         return p.callback(procedure,std::array<U32,4>{id,message,wp,lp});}
     U32 dispatch(const Message& message){++dispatched;if(!message.window)return 0;
         // A previously posted message may outlive its dialog. It must not

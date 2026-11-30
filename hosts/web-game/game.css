@@ -41,6 +41,12 @@ button:disabled { cursor: default; }
 .button-arrow { margin-left: auto; font: 1.25rem/1 system-ui, sans-serif; }
 #launch-notice { margin: .9rem 0 0; color: #762a3a; font-size: .86rem; overflow-wrap: anywhere; }
 #launch-notice:empty { display: none; }
+#startup-progress { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .7rem; max-width: 21rem; margin-top: .5rem; color: var(--wine); font-size: .78rem; font-variant-numeric: tabular-nums; }
+#startup-meter { flex: 1 1 6rem; min-width: 0; height: .48rem; border: 0; border-radius: 1rem; overflow: hidden; appearance: none; background: #d8cfc9; accent-color: var(--wine); }
+#startup-meter::-webkit-progress-bar { background: #d8cfc9; }
+#startup-meter::-webkit-progress-value { background: var(--wine); }
+#startup-meter::-moz-progress-bar { background: var(--wine); }
+#startup-bytes { white-space: nowrap; }
 .record-set { width: 100%; max-width: 43rem; justify-self: end; margin: 0; position: relative; aspect-ratio: 1.28; isolation: isolate; }
 .vinyl { position: absolute; top: 50%; right: 1%; width: 73%; aspect-ratio: 1; transform: translateY(-50%); border-radius: 50%; border: 1px solid #27272b; box-shadow: .2rem .55rem 1.1rem #34313938; background: repeating-radial-gradient(circle, transparent 0 1px, #a5a5ac43 1.3px 1.7px, transparent 2px 3.1px), conic-gradient(from 12deg, #1d1c22, #454752 15%, #17171b 25%, #29282e 43%, #65646a 51%, #212125 63%, #484950 78%, #1c1c21 86%, #1d1c22); }
 .vinyl::after { content: ""; position: absolute; inset: 34%; border-radius: 50%; background: radial-gradient(circle, #eee7dc 0 4%, #622e3e 4.5% 9%, #995465 9.4% 67%, #472831 68%); }
@@ -60,12 +66,51 @@ button:disabled { cursor: default; }
 }
 @media (max-width: 24rem) { .language-control { gap: .35rem; font-size: .72rem; } .wordmark { font-size: .88rem; gap: .45rem; } }
 @media (forced-colors: active) { #start-game, .language-control select { border: 1px solid ButtonText; } }
-#return-dialog button { min-height: 2.7rem; padding: .45rem 1.1rem; border-radius: .4rem; border: 1px solid #8498b6; }
-#stage { position: fixed; inset: 0; height: 100vh; height: 100dvh; display: grid; place-items: center; background: #000; overflow: hidden; }
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+#stage {
+  --stage-height: 100vh;
+  --playable-width: calc(100vw - var(--safe-left) - var(--safe-right));
+  --playable-height: calc(var(--stage-height) - var(--safe-top) - var(--safe-bottom));
+  --picture-width: min(var(--playable-width), calc(var(--playable-height) * 16 / 9),
+    var(--wa2-window-width, 100vw), calc(var(--wa2-window-height, var(--stage-height)) * 16 / 9));
+  position: fixed; inset: 0; height: var(--stage-height); padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  display: grid; place-items: center; background: #000; overflow: hidden; overscroll-behavior: none;
+}
+@supports (height: 100dvh) { #stage { --stage-height: 100dvh; } }
 /* The element's box is the visible picture. SDL uses its bounds to map mouse and touch positions. */
-#canvas { display: block; width: min(100vw, 177.77778vh); height: min(100vh, 56.25vw); width: min(100vw, 177.77778dvh); height: min(100dvh, 56.25vw); background: #000; touch-action: none; outline: none; }
+#canvas {
+  display: block; width: var(--picture-width); height: calc(var(--picture-width) * 9 / 16);
+  background: #000; outline: none; touch-action: none; user-select: none; -webkit-touch-callout: none;
+}
+#rotate-hint, #menu-dock #touch-secondary { display: none; }
 #wa2-widgets { position: absolute; inset: 0; pointer-events: none; color-scheme: light; color: CanvasText; }
 #wa2-widgets dialog { pointer-events: auto; z-index: 1001; }
+#wa2-widgets :is(.wa2-model-dialog, .wa2-message-dialog) {
+  --dialog-height: calc(var(--visible-height, var(--stage-height)) - var(--safe-top) - var(--safe-bottom) - 1rem);
+  position: fixed;
+  inset: calc(var(--visible-top, 0px) + var(--safe-top) + .5rem)
+    calc(100vw - var(--visible-left, 0px) - var(--visible-width, 100vw) + var(--safe-right) + .5rem)
+    auto calc(var(--visible-left, 0px) + var(--safe-left) + .5rem);
+  margin: 0 auto; max-width: calc(var(--visible-width, 100vw) - var(--safe-left) - var(--safe-right) - 1rem);
+  max-height: var(--dialog-height); overflow: auto; overscroll-behavior: contain;
+  font: 14px/1.4 system-ui, sans-serif; border: 1px solid #77818b; border-radius: .45rem;
+}
+#wa2-widgets .wa2-model-dialog { padding: 0; }
+#wa2-widgets .wa2-model-dialog[open] { display: flex; flex-direction: column; }
+.wa2-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .15rem .3rem .15rem .75rem; border-bottom: 1px solid #aaa; }
+.wa2-dialog-heading h2, .wa2-message-dialog h2 { font-size: 1.1rem; margin: 0; overflow-wrap: anywhere; }
+.wa2-dialog-heading button { min-width: 44px; min-height: 44px; flex: none; background: transparent; color: inherit; border: 0; font-size: 1.4rem; }
+.wa2-dialog-viewport { max-width: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding: .35rem; }
+.wa2-dialog-viewport > div { position: relative; }
+#wa2-widgets .wa2-message-dialog { bottom: calc(var(--stage-height) - var(--visible-top, 0px) - var(--visible-height, var(--stage-height)) + var(--safe-bottom) + .5rem); margin-block: auto; }
+.wa2-message-dialog p { overflow-wrap: anywhere; }
+.wa2-dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .35rem; }
+.wa2-dialog-actions > button { min-width: 44px; min-height: 44px; }
 #menu-dismiss { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; pointer-events: auto; touch-action: none; z-index: 1; }
 #menu-dock { position: absolute; inset: 0 0 auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); display: flex; align-items: flex-start; z-index: 2; pointer-events: none; color-scheme: dark; color: #edf2fa; }
 #menu-toggle, #menu-panel { pointer-events: auto; }
@@ -90,13 +135,25 @@ button:disabled { cursor: default; }
 #open-settings { white-space: nowrap; }
 #status { margin: 0; position: fixed; z-index: 3; inset: auto 50% max(.75rem, env(safe-area-inset-bottom)); transform: translateX(50%); width: max-content; max-width: 94vw; padding: .4rem .7rem; border-radius: .3rem; background: #192332e8; overflow-wrap: anywhere; pointer-events: none; }
 #status:empty { display: none; }
-#return-dialog { width: min(90vw, 23rem); border: 1px solid #506078; border-radius: .5rem; padding: 1.2rem; }
-#return-dialog::backdrop { background: #0009; }
-#return-dialog h2 { font-size: 1.25rem; margin: 0; }
-#return-dialog form { display: flex; justify-content: end; gap: .5rem; }
+.wa2-window-prompt { position: absolute; z-index: 4; top: calc(var(--safe-top) + 3.25rem); left: var(--safe-left); right: var(--safe-right); display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem; align-items: center; width: fit-content; max-width: calc(var(--playable-width) - 1rem); margin-inline: auto; padding: .2rem .4rem; border-radius: .45rem; background: #192332f5; color: #edf2fa; pointer-events: auto; }
+.wa2-window-prompt :is(a,button) { display: inline-flex; align-items: center; min-height: 44px; border: 0; padding: .3rem .65rem; font: inherit; color: inherit; background: transparent; }
+.wa2-window-prompt a { text-underline-offset: .2em; }
 @media (hover: none), (pointer: coarse) {
-  #menu-dock #menu-toggle { position: static; min-height: 44px; opacity: .8; pointer-events: auto; }
-  #menu-dock button, #menu-dock summary { min-height: 44px; }
+  #menu-dock { display: block; inset: calc(var(--safe-top) + .25rem) var(--safe-right) auto var(--safe-left); padding: 0 .25rem; }
+  #menu-dock #menu-toggle { display: inline-flex; align-items: center; gap: .38rem; position: static; min-height: 44px; min-width: 44px; padding: .4rem .65rem; opacity: 1; pointer-events: auto; border: 1px solid #ffffff44; border-radius: 2rem; background: #192332db; }
+  .menu-icon { width: .76rem; height: .55rem; border-block: 1.5px solid currentColor; position: relative; }
+  .menu-icon::after { content: ""; position: absolute; top: 50%; width: 100%; height: 1px; background: currentColor; }
+  #menu-panel { position: absolute; top: 100%; left: .25rem; display: block; width: min(20rem, calc(var(--playable-width) - .5rem)); max-height: calc(var(--playable-height) - 44px - .75rem); overflow: auto; overscroll-behavior: contain; border-radius: .4rem; box-shadow: 0 4px 14px #0008; padding: .35rem; }
+  #menu-panel nav { display: block; }
+  #menu-panel :is(button, summary) { display: block; width: 100%; min-height: 44px; white-space: normal; overflow-wrap: anywhere; }
+  #menu-dock #touch-secondary { display: block; margin-top: .25rem; border-top: 1px solid #ffffff30; }
+  #menu-panel .wa2-submenu { position: static; min-width: 0; max-width: none; max-height: none; overflow: visible; box-shadow: none; padding-left: .8rem; }
+  .wa2-dialog-viewport :is(input[type=text], input[type=password], textarea, select) { font-size: 16px; }
+}
+@media (hover: none) and (max-width: 48rem) and (max-aspect-ratio: 4/5) {
+  #rotate-hint { display: block; position: absolute; margin: 0; left: var(--safe-left); right: var(--safe-right); text-align: center;
+    top: calc(var(--safe-top) + (var(--playable-height) + var(--picture-width) * 9 / 16) / 2 + 1rem);
+    font-size: .8rem; color: #b6b8be; pointer-events: none; }
 }
 @media (max-width: 48rem) {
   .wa2-game-menu > details { position: static; }

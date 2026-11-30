@@ -15,6 +15,9 @@ public:
     virtual void title(std::uint32_t,std::u16string_view)=0;
     virtual void focus(std::uint32_t)=0;
     virtual void menu(std::uint32_t,const MenuTemplate&)=0;
+    virtual void menu_command(std::uint32_t,std::uint32_t) {}
+    // True when the host surface owns presentation instead of SDL's native window.
+    virtual bool presentation_mode(bool) { return false; }
     virtual std::optional<std::uint32_t> message_box(std::u16string_view,std::u16string_view,std::uint32_t){return std::nullopt;}
     virtual std::optional<std::int32_t> system_metric(std::int32_t)const{return std::nullopt;}
     virtual std::vector<Event> events()=0;

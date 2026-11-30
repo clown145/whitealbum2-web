@@ -18,20 +18,26 @@ try {
         try {
             const page = await context.newPage();
             await page.goto(new URL('remote-pak.mjs', site).href);
-            await page.evaluate(async () => {
-                const { RemotePakStore } = await import('/remote-pak.mjs');
+            await page.evaluate(async withStartup => {
+                const { RemotePakStore, normalizeManifest } = await import('/remote-pak.mjs');
                 const { OpfsRangeCache } = await import('/opfs-cache.mjs');
                 const { createPrefetchResolver, uiPrefetchCandidates } = await import('/prefetch-assets.mjs');
                 const { StoryPrefetch } = await import('/story-prefetch.mjs');
                 const { predictStory } = await import('/story-prediction.mjs');
                 const url = new URL('/local/manifest.json', location.href);
-                const manifest = await (await fetch(url)).json();
-                const store = new RemotePakStore(manifest, { baseUrl: url.href, persistentCache: new OpfsRangeCache(),
+                const manifest = normalizeManifest(await (await fetch(url)).json(), url.href);
+                let startupCache;
+                if (withStartup) {
+                    const {loadStartupBundles} = await import('/startup-bundles.mjs');
+                    startupCache = await loadStartupBundles(manifest);
+                    if (startupCache.status !== 'ready') throw Error('Opening packs failed to load');
+                }
+                const store = new RemotePakStore(manifest, { startupCache, persistentCache: new OpfsRangeCache(),
                     maxRangeBytes: 8 * 1024 * 1024, archiveReadAhead: true, audioReadAhead: true });
                 const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store));
                 const planner = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);
                 window.fixture = { store, resolver, planner, predictStory };
-            });
+            }, process.argv.includes('--with-startup'));
             const network = await context.newCDPSession(page);
             await network.send('Network.enable');
             await network.send('Network.emulateNetworkConditions', { offline: false, latency: 80,

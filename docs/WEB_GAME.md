@@ -10,9 +10,13 @@
 node scripts/serve_web_pak.mjs build/web-game/site 8081 build/web-local-paks --game
 ```
 
-打开服务打印的首页，选择语言后点“开始游戏”。带有本地资源副本的开发服务会自动使用该副本。游戏按 16:9 居中铺满浏览器可用区域；鼠标移到窗口上沿会显示原游戏的四项菜单，移开后收起。触屏可轻点左上角的“菜单”。首次访问需要加载 WASM、初始化运行时，并取得游戏实际读取的资源区间。服务器启动时会顺序校验本地副本。[资源及语言配置](LANGUAGE_RESOURCES.md)
+打开服务打印的首页，选择语言后点“开始游戏”。服务器启动时会顺序校验本地副本。要在本地使用与正式站相同的开场预载，可先构建下方部署步骤中的 `wa2-web-release` 目标。游戏画面在可用区域按 16:9 居中。鼠标移到窗口上沿会显示原游戏的四项菜单，触屏可轻点“菜单”。[资源及语言配置](LANGUAGE_RESOURCES.md)
 
 浏览器需提供安全上下文、跨源隔离、WebAssembly 线程、WebGL 2、Web Audio 和 OPFS。本机可使用 `http://127.0.0.1`，远端站点使用 HTTPS。存档写入该站点自己的浏览器存储。更换源站地址或端口会进入另一个存储空间，清除站点数据会删除存档。预期的客体存档路径和各章节的目录划分由共用存档层保留。
+
+手机横竖屏切换后，画面和触摸坐标按安全区重新计算。单指轻点或拖动对应原游戏的左键，触屏菜单里的“游戏右键”作用在最近的触摸位置。设置对话框可以滚动到确认按钮。支持网页全屏的浏览器可以通过原游戏菜单或 Alt+Enter 进入全屏，退出全屏后恢复窗口显示。窗口尺寸选项控制页面内的画面大小，最大以当前可用区域为限。
+
+选择“启动设置”或原菜单中的“结束”会走游戏的正常关闭流程。确认退出后网页回到启动页。要保留当前剧情位置，请先在游戏中存档。
 
 ### 存档和设置
 
@@ -23,9 +27,19 @@ node scripts/serve_web_pak.mjs build/web-game/site 8081 build/web-local-paks --g
 | 手动槽位、快速存档、全局章节及影片解锁 | `wa2-main/Documents/Leaf/WHITE ALBUM2/` 下的 `save_NN.sav`、`save_Q.sav`、`Sys.sav` |
 | 游戏音量、显示等设置 | `wa2-main/` 下的 `system.ini`、`d3d.ini` |
 
-网页启动器的语言单独保存在同源浏览器偏好中。复核槽位和游戏配置时，可以在已配置的构建树中执行 `cmake --build build/web-game --target game-saves-check --parallel 1`，再执行 `node tests/web_game_saves/browser.mjs`。该测试使用独立的合成场景和临时 Chromium 配置，写入手动第 17 槽和快存，关闭浏览器后重开并覆盖手动槽，再次重启读取两槽。通过原游戏的 AOT 存取入口核对了缩略图、场景状态、脚本变量，通过游戏使用的配置接口核对了音乐音量、音效音量和显示宽度。
+网页启动器的语言单独保存在同源浏览器偏好中。复核槽位和游戏配置时，可以在已配置的构建树中执行 `cmake --build build/web-game --target game-saves-check --parallel 1`，再执行 `node tests/web_game_saves/browser.mjs`。测试默认使用 Chromium，也可用 `WEBKIT=1 node tests/web_game_saves/browser.mjs` 检查 WebKit。它使用独立的合成场景和临时持久化配置，写入手动第 17 槽和快存，关闭浏览器后重开并覆盖手动槽，再次重启读取两槽。通过原游戏的 AOT 存取入口核对了缩略图、场景状态、脚本变量，通过游戏使用的配置接口核对了音乐音量、音效音量和显示宽度。
 
-## 本地启动验收
+## 开场预载
+
+点击开始后，启动页按实际准备的字节数显示进度。当前资源版本将开场轨迹用到的字体、标题画面、片头、标题曲，以及封包目录、默认对话框和常用界面音效合并成 3 个包，共 19,232,399 字节。浏览器校验各包的 SHA-256 后再进入游戏。之后游戏按原 PAK 的文件偏移读取，覆盖范围内的内容直接来自启动包，后续剧情仍依脚本和实际读取按需加载。
+
+启动包在当前站点的 Cache Storage 中独立缓存。重新进入可复用已校验的包。某一包下载失败时，启动页允许重试。浏览器可根据剩余空间回收缓存。存档和配置保存在独立的 OPFS 目录。构建器只从本机副本提取指定区间并校验摘要，生成文件位于忽略的构建目录。切换到不同版本或自定义资源时，读取器会检查来源、版本、文件大小和强 ETag，匹配不到的清单使用常规 Range 读取。
+
+可以用 `node tests/web_startup_delivery.mjs <站点> <开场读取记录.json> <资源副本目录>` 复验。测试浏览器运行真实启动页，用合成入口替换游戏模块，检查首访下载进度、重开后的正文请求数，并将每次读取与副本逐字节核对后的摘要比较。
+
+在正式域名使用新的 Chromium 和 WebKit 浏览器配置重放至标题曲循环，共 540 次读取。两者首访均请求 1 个启动索引、3 个启动包，游戏读取触发的额外 PAK 请求为 0。重开后索引和包均从本地取得。普通清单、网页和 WASM 单独计数。之后的剧情仍会下载新素材。使用本地第 1002 场脚本位置复验时，预读用 9 次请求准备了 10 句语音和 4 张立绘，取用这批素材时额外请求为 0。
+
+## 早期本地启动测量
 
 2026-11-30 在 macOS 上用 Chromium 和本篇中文资源副本验证。清单含 49 个 PAK 和 35 个散装图片，共 8,533,403,369 字节。下表记录首次可玩版本 `72eb5e9` 的基线。从进入共享游戏代码开始计时，只计成功读取的资源正文。游戏 WASM 与页面的传输、编译时间单独排除。
 
@@ -114,7 +128,7 @@ node scripts/serve_web_pak.mjs build/web-game/site 8081 build/web-local-paks --g
 
 ```sh
 nice -n 10 cmake -S hosts/web-game -B build/web-game
-nice -n 10 cmake --build build/web-game --target wa2-game -j1
+nice -n 10 cmake --build build/web-game --target wa2-web-release -j1
 wrangler deploy --config hosts/web-worker/wrangler.jsonc
 ```
 

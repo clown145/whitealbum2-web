@@ -1,20 +1,32 @@
 import { normalizeManifest, RemotePakStore } from './remote-pak.mjs';
 import { OpfsRangeCache } from './opfs-cache.mjs';
+import { loadStartupBundles } from './startup-bundles.mjs';
 import { createPrefetchResolver, uiPrefetchCandidates } from './prefetch-assets.mjs';
 import { predictStory } from './story-prediction.mjs';
 import { StoryPrefetch } from './story-prefetch.mjs';
 import { createBrowserWidgets } from './browser-widgets.mjs';
+import { browserWindowMenu } from './window-menu.mjs';
 import { createWorkletOutput } from './audio-device.mjs';
+import { installGameViewport } from './game-viewport.mjs';
 
 const byId = id => document.getElementById(id);
 const canvas = byId('canvas'), stage = byId('stage'), launcher = byId('launcher');
+const gameRightClick = installGameViewport(stage, canvas);
+const progress = byId('startup-progress'), meter = byId('startup-meter'), byteLabel = byId('startup-bytes');
+const mebibytes = bytes => (bytes / 1048576).toFixed(1);
+function showStartupProgress(ready, total) {
+    progress.hidden = false;
+    meter.max = total;
+    meter.value = ready;
+    byteLabel.textContent = `${Math.floor(ready * 100 / total)}% · ${mebibytes(ready)} / ${mebibytes(total)} MiB`;
+}
 function status(message) {
     byId('status').textContent = stage.hidden ? '' : message;
     byId('launch-notice').textContent = stage.hidden ? message : '';
 }
 const dock = byId('menu-dock'), panel = byId('menu-panel'), toggle = byId('menu-toggle');
 const dismiss = byId('menu-dismiss');
-const returnDialog = byId('return-dialog');
+let liveWidgets;
 const pageUrl = new URL(location.href);
 const localDevelopment = ['localhost', '127.0.0.1', '[::1]'].includes(pageUrl.hostname);
 if (!localDevelopment && pageUrl.searchParams.has('manifest')) {
@@ -46,7 +58,7 @@ function closeMenu(restore = dock.contains(document.activeElement)) {
     dismiss.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
     for (const group of panel.querySelectorAll('details[open]')) group.open = false;
-    if (restore && !stage.hidden && !returnDialog.open) canvas.focus({ preventScroll: true });
+    if (restore && !stage.hidden && !document.querySelector('dialog[open]')) canvas.focus({ preventScroll: true });
 }
 function closeAfterLeave() {
     if (!panel.hidden && menuInput === 'mouse' && !closeTimer) {
@@ -54,7 +66,7 @@ function closeAfterLeave() {
     }
 }
 document.addEventListener('pointermove', event => {
-    if (stage.hidden || returnDialog.open || document.querySelector('dialog[open]') || event.pointerType !== 'mouse') return;
+    if (stage.hidden || document.querySelector('dialog[open]') || event.pointerType !== 'mouse') return;
     if (dock.contains(event.target) || event.clientY <= 20) openMenu('mouse');
     else if (!panel.hidden && menuInput === 'mouse' && !closeTimer) closeAfterLeave();
 }, { passive: true });
@@ -69,7 +81,8 @@ document.addEventListener('pointerdown', event => {
     if (!panel.hidden && event.target !== dismiss && !dock.contains(event.target)) closeMenu(false);
 }, { capture: true });
 dismiss.addEventListener('click', () => closeMenu(true));
-dock.addEventListener('wa2-menu-command', () => closeMenu());
+byId('touch-secondary').addEventListener('click', () => { closeMenu(true); gameRightClick(); });
+dock.addEventListener('wa2-menu-command', () => closeMenu(true));
 dock.addEventListener('focusout', event => {
     if (event.relatedTarget && !dock.contains(event.relatedTarget)) closeMenu(false);
 });
@@ -86,13 +99,9 @@ document.addEventListener('keydown', event => {
     } else if (dock.contains(event.target)) menuInput = 'keyboard';
 }, { capture: true });
 byId('open-settings').addEventListener('click', () => {
-    closeMenu(false);
-    returnDialog.returnValue = 'stay';
-    returnDialog.showModal();
-});
-returnDialog.addEventListener('close', () => {
-    if (returnDialog.returnValue === 'return') location.reload();
-    else if (panel.hidden) canvas.focus({ preventScroll: true });
+    closeMenu(true);
+    // The original window procedure owns exit confirmation and save writes.
+    liveWidgets?.requestClose();
 });
 
 function requireBrowser() {
@@ -133,19 +142,28 @@ launcher.addEventListener('submit', async event => {
 
     const visibility = () => prefetch?.setVisible(!document.hidden);
 
-    function finish(message) {
+    function finish(message, cleanExit = false) {
         if (sessionEnded) return;
         sessionEnded = true;
         document.removeEventListener('visibilitychange', visibility);
         prefetch?.dispose();
         store?.stopMediaReadAhead();
-        if (audio && audio.state !== 'closed') audio.close().catch(() => {});
+        const audioClosed = audio && audio.state !== 'closed' ? audio.close().catch(() => {}) : Promise.resolve();
         widgets?.dispose();
+        liveWidgets = undefined;
         closeMenu(false);
+        progress.hidden = true;
         stage.hidden = true;
         byId('launch-screen').hidden = false;
         status(message);
         byId('settings').disabled = false;
+        if (cleanExit) {
+            // EXIT_RUNTIME has finished native destructors and save closes.
+            // Unload the retired Wasm workers and canvas before the next launch.
+            byId('settings').disabled = true;
+            void audioClosed.then(() => location.reload());
+            return;
+        }
         if (enteredFactory) {
             // A new page creates fresh pthreads and a new WebGL surface,
             // and leaves the game's OPFS saves intact.
@@ -153,6 +171,7 @@ launcher.addEventListener('submit', async event => {
             byId('start-label').textContent = '返回启动设置';
         } else {
             starting = false;
+            byId('start-label').textContent = '重试启动';
         }
         byId('start-game').focus({ preventScroll: true });
     }
@@ -163,17 +182,28 @@ launcher.addEventListener('submit', async event => {
         const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!Audio) throw new Error('此浏览器未提供 Web Audio。');
         audio = new Audio();
-        byId('launch-screen').hidden = true;
-        stage.hidden = false;
-        canvas.focus({ preventScroll: true });
+        byId('start-label').textContent = '正在准备…';
         status('正在读取资源清单和游戏加载器…');
         const [manifest, createGame, output] = await Promise.all([
             loadManifest(manifestUrl), loadRuntime(), createWorkletOutput(audio), audio.resume(),
-            navigator.storage.getDirectory()
+            navigator.storage.getDirectory().catch(() => {
+                throw new Error('无法打开游戏存档空间。请在普通标签页中打开，并检查站点存储权限和设备剩余空间。');
+            })
         ]);
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
-        store = new RemotePakStore(manifest, { persistentCache: new OpfsRangeCache(),
+        status('正在准备开场资源…');
+        const startupCache = await loadStartupBundles(manifest, {
+            indexUrl: new URL('./startup/index.json', import.meta.url),
+            onProgress: ({loaded, total}) => {
+                if (total > 0) showStartupProgress(loaded, total);
+            }
+        });
+        const localWithoutBundles = localDevelopment && startupCache.reason === 'index-missing';
+        if (startupCache.status === 'partial' || (startupCache.status === 'unavailable' && !localWithoutBundles)) {
+            throw new Error('开场资源未准备完成。请检查网络后重试，已校验的包可继续使用。');
+        }
+        store = new RemotePakStore(manifest, { startupCache, persistentCache: new OpfsRangeCache(),
             maxRangeBytes: 8 * 1024 * 1024, movieReadAhead: true, audioReadAhead: true, archiveReadAhead: true });
         try {
             const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: language.value });
@@ -184,7 +214,12 @@ launcher.addEventListener('submit', async event => {
         } catch (error) {
             console.warn('WA2 resource prediction unavailable', error);
         }
-        widgets = createBrowserWidgets(byId('wa2-widgets'));
+        widgets = createBrowserWidgets(byId('wa2-widgets'), send => browserWindowMenu(stage, send, status));
+        liveWidgets = widgets;
+        progress.hidden = true;
+        byId('launch-screen').hidden = true;
+        stage.hidden = false;
+        canvas.focus({ preventScroll: true });
         status('正在加载游戏 WASM…');
         enteredFactory = true;
         await createGame({
@@ -204,7 +239,7 @@ launcher.addEventListener('submit', async event => {
                 if (event === 'error') { gameError = detail; status(detail); }
             },
             onAbort(reason) { finish('游戏已中止：' + (gameError || reason)); },
-            onExit(code) { finish(gameError || (code ? '游戏退出，返回值 ' + code : '游戏已退出。')); }
+            onExit(code) { finish(gameError || (code ? '游戏退出，返回值 ' + code : '游戏已退出。'), code === 0 && !gameError); }
         });
     } catch (error) {
         finish(error.message || String(error));

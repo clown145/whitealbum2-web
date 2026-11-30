@@ -2,6 +2,8 @@
 !index.html
 !game.css
 !game.mjs
+!game-viewport.mjs
+!window-menu.mjs
 !winter-studio.webp
 !audio-device.mjs
 !audio-processor.mjs
@@ -13,5 +15,9 @@
 !remote-pak.mjs
 !story-prediction.mjs
 !story-prefetch.mjs
+!startup-bundles.mjs
+!startup/
+!startup/index.json
+!startup/*.bin
 !wa2-game.mjs
 !wa2-game.wasm

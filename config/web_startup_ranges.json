@@ -1,0 +1,345 @@
+{
+  "version": 1,
+  "manifestRevision": "bb7f10acd4457edad6796eaed65d3cc5127f95d2",
+  "assetRevision": "adf7432f4f1e1cdcb5f41cfa1ab6a96f4e16594e",
+  "files": [
+    {
+      "path": "BGM.PAK",
+      "size": 185208573,
+      "etag": "\"0f14467b8fec5a272f76ac693a2bc4b9c4c9d511d7b719dfa503983f4d6db94c\"",
+      "ranges": [
+        [
+          0,
+          5351,
+          "1707ecbd07025877f3b97fd90ebfb9880156702a67b239f6097d570c2857113c"
+        ],
+        [
+          84487140,
+          85752496,
+          "c0fd555cdff2299f9a63fabb3ca9d7123d79fc2d1143277f6d3b1ef2da331a8b"
+        ]
+      ],
+      "localSha256": "5814c0aa322b7dad3a142e0453927722263de2e85c7994e4a2bedc96211750d7"
+    },
+    {
+      "path": "IC/BGM.PAK",
+      "size": 90184904,
+      "etag": "\"b20d06a1220647176236b60c1955ad87c325af13018989050c9af979a32ab796\"",
+      "ranges": [
+        [
+          0,
+          3311,
+          "52fc0220523461e3c2b3f21695ecc4ef4d1cdfe21676503b11dd7dc85c74021a"
+        ]
+      ],
+      "localSha256": "7d46c9a8d636411102623b182a80e9163817a21610712839f034fa370e98be65"
+    },
+    {
+      "path": "IC/SE.PAK",
+      "size": 525392745,
+      "etag": "\"f33e605c59447c92bf536b1d3b678b9fb36a86f4e2d67443f3982c9c5a0927ca\"",
+      "ranges": [
+        [
+          0,
+          34231,
+          "5c135c89536093ad8f97f22e1c077dc190c925f0fd7933923f8fbaf6612c3df7"
+        ]
+      ],
+      "localSha256": "444f4f3eef64a5e1c9e5c9cad438f1fe4bcf17c521064064c8f33f9fd95d2a5e"
+    },
+    {
+      "path": "IC/VOICE.PAK",
+      "size": 241443883,
+      "etag": "\"08aa342532e8b1d2ca260e1a654a68d7b3ea206e06a7a5862d96ac93aac432a5\"",
+      "ranges": [
+        [
+          0,
+          291871,
+          "97606abdfeb7f7f3389a69458a8b17b5e92b0fed97fb942e6e3c3994dc42a75f"
+        ]
+      ],
+      "localSha256": "0d84fbc3d8c902f23d0e1146b4ba2c91404e83d18854e232c5ac92c636c8c083"
+    },
+    {
+      "path": "IC/bak.pak",
+      "size": 254376445,
+      "etag": "\"90a051e99d2d61173c49c183940b13ecd254eecdc54e69514a9c0820414df836\"",
+      "ranges": [
+        [
+          0,
+          7111,
+          "39b801e27451640fc4ad72779a904accc84f5610c5cc69a51a22ecf474ac8762"
+        ]
+      ],
+      "localSha256": "ff2441139716848116282fa4a5b7a7e986650593a8d63de02a321f583e6b340b"
+    },
+    {
+      "path": "IC/char.pak",
+      "size": 182862425,
+      "etag": "\"18adac8d9df1ea71597a40aa31500857b8da38f1690f260f145ed61822bbb38c\"",
+      "ranges": [
+        [
+          0,
+          18859,
+          "da895adedc05565eb7352e6bfcf6001d36750418b84c529aa665108124bca3e8"
+        ]
+      ],
+      "localSha256": "ee3150a24df1a09f3466b7701b5c5bc15e121c3f8aa457da193fe096de5da535"
+    },
+    {
+      "path": "IC/grp.pak",
+      "size": 98185185,
+      "etag": "\"af70785034d59cff9992da8be6cf4735348933717ed9f0a24c51abfef5f820b4\"",
+      "ranges": [
+        [
+          0,
+          8475,
+          "ccdf211ec3186011c2b907d67c2f949d4e2c8a33f8b2928aa8b837b4f0bb817b"
+        ]
+      ],
+      "localSha256": "02eafeae3b41bfae7ac16147231710fd67947d0a2d00f9c3e5a40beb1dfefb78"
+    },
+    {
+      "path": "IC/script.pak",
+      "size": 676956,
+      "etag": "\"e6df1008cbe15bdeb01b9cda27966f462793fbc461052b2c4f339d23dfd18d42\"",
+      "ranges": [
+        [
+          0,
+          3943,
+          "0e04a6b29fdbddb2c3bd717e7978bd3926be1a0068a35bc8577763e2506d7734"
+        ]
+      ],
+      "localSha256": "7a345cfffc9a6bf8f989fe5a0a698ffcf6d25fc6b432c36ef9f641b54d7459d6"
+    },
+    {
+      "path": "SE.PAK",
+      "size": 945485202,
+      "etag": "\"50a6393f39a42e59b4b3fb1175381f66f3cdab254be8c223a845be9f5ff95db7\"",
+      "ranges": [
+        [
+          0,
+          46311,
+          "2de4eefd175650d428ea460b45f40aff62a3e571e36fa36d6b30db3ddfc06349"
+        ],
+        [
+          511993110,
+          512102577,
+          "33d7d55e3c0f121e3c919c9e652bb2e5ad6b862072e9d065b62e20ac77c4715e"
+        ],
+        [
+          530925638,
+          531243057,
+          "18ac3ae50494b66493a5c487ee1938506def4f55bef6aa8ebf524a6735cba4a5"
+        ]
+      ],
+      "localSha256": "0404773cd425b3b2ddeda87f2f16fa759c6bee0d46744c9f37655b321d1da3db"
+    },
+    {
+      "path": "VOICE.PAK",
+      "size": 1448661370,
+      "etag": "\"4ba9b29ebdef207a08ef503769df21d4f76996a0d367a0b04a64b6ec4447cd6f\"",
+      "ranges": [
+        [
+          0,
+          1550471,
+          "0605a69da82abd46d0c7b4b442c41ee24f01d95984bbd44fa411ad693c53c7f8"
+        ]
+      ],
+      "localSha256": "64d4b8792bf4bf1c6700150c7cdaa71f9d4d77a670e817f65369c3260ec1ce1d"
+    },
+    {
+      "path": "bak.pak",
+      "size": 808837762,
+      "etag": "\"9308993ef2711e1bb3f56d3e67b273a4f7efa87ceb1e6e736b941c6e8754c824\"",
+      "ranges": [
+        [
+          0,
+          21631,
+          "759014de8db35649693d2a1768446efa82835a6e00ff6504ce5e8c50a9bc1297"
+        ]
+      ],
+      "localSha256": "bdca6484d2922dbd2ee25ccca6e60ceb3c1a1668d26943817b8f095c9b0db354"
+    },
+    {
+      "path": "char.pak",
+      "size": 484978418,
+      "etag": "\"8e4a313897439b83577450442379cabcc298e5c18d09e3334afab5ba416d050e\"",
+      "ranges": [
+        [
+          0,
+          57931,
+          "bf8e3d232dd9cb3aafbeadf61f0950703d42bee90594d71d07db514f964d0e92"
+        ]
+      ],
+      "localSha256": "b11cb97000199049ac9f13532338ca03617746587fe4b6d99ecfb99f55982975"
+    },
+    {
+      "path": "ck-gal.pak",
+      "size": 4851549,
+      "etag": "\"11968d6aa29e1282f81f5815703e8922c6e023b0929fb21b007069c6b517a37b\"",
+      "ranges": [
+        [
+          0,
+          32768,
+          "8ee3dab13cd2aad694f09f6e707f2ee40d3f86661c165d2872c7cf013eb4729d"
+        ]
+      ],
+      "localSha256": "8c52fd631008221216b983e005fb379dcaf1935355a504e1c2c88afdb4e1c7e0"
+    },
+    {
+      "path": "fnt.pak",
+      "size": 7013770,
+      "etag": "\"a55c96dc9ab6570f6518da136dd2b857e8046c106c03f417e313832f6fec39a0\"",
+      "ranges": [
+        [
+          0,
+          1435,
+          "5860fbf6aa6ec2ee346c053bfb4aa38acdde9d0794dd146d7d22dc471350e4a7"
+        ]
+      ],
+      "localSha256": "75a17acd297b09ab9abf41bb66baf3597201917821ce0b4153e2432537e1d6ab"
+    },
+    {
+      "path": "fon.pak",
+      "size": 6779747,
+      "etag": "\"d86417824297e961a65c157ac8543c078cd6a02b61c4840b6935815afa77607e\"",
+      "ranges": [
+        [
+          0,
+          6779747,
+          "4f6630ade3a2ae0c7326b2ae3f8aa5488871b2e9fc8eb5df128247c71e7198c0"
+        ]
+      ],
+      "localSha256": "4f6630ade3a2ae0c7326b2ae3f8aa5488871b2e9fc8eb5df128247c71e7198c0"
+    },
+    {
+      "path": "grp.pak",
+      "size": 437871490,
+      "etag": "\"0bce853bc81d4da01dc6f1151faac08cc43460fe279e8ecea80deece1499a1b8\"",
+      "ranges": [
+        [
+          0,
+          32768,
+          "459b19761c6a41317658714991bf9a08003b4b4dab2a00d4371768ecb5903eab"
+        ],
+        [
+          52432417,
+          52634905,
+          "470bb5f880322e0f0c3d7b90c94e5eeb2f60344708b8bd66c76fe3967deedafa"
+        ],
+        [
+          53680563,
+          54214868,
+          "0292c1408a9176d56ff36c51455b9a2eb33be95b37b6cabab8e362b722ad9b77"
+        ],
+        [
+          54413350,
+          54516838,
+          "61959dc38a76208e64ec7af93f35f8ffb069e345ecc832ced9c6c45e9560e95e"
+        ],
+        [
+          54626333,
+          54982889,
+          "e2d38382519f98397797d355c9cd37d1fff456d637d6c31f6e0d036fcf10cbde"
+        ],
+        [
+          55339929,
+          55344941,
+          "d054dac4c70775564b5e87531be28cc2a0ee41d38233f7e7ffa4ecf05bce619c"
+        ],
+        [
+          71424907,
+          74489822,
+          "758da5186901fa4c3fd57c750cc1f18981ad9a570a9edf5045eb6c9fe901aedc"
+        ],
+        [
+          74891468,
+          75297228,
+          "ae93658880eff99f3abf2a78504c992ca95666c6e17f7cdbd786b4d4ad290833"
+        ],
+        [
+          75592824,
+          75621511,
+          "8456230b19035871b23344423a311446ca95a0418fe1c4de057aaab581dbce99"
+        ],
+        [
+          75689487,
+          75715796,
+          "935c3bc8f5ef93aaeab1588fbc5a6534ec7a39046c8bc18407c5de9bf17ba028"
+        ],
+        [
+          435980995,
+          435990192,
+          "fd15ee1fd87f8ccaab4121773d805ac358cea4af0a96b65c88a84715fadbc8d4"
+        ]
+      ],
+      "localSha256": "dfa3146422e0becbae526e434be79658dc1556c261714903251c2879465c2630"
+    },
+    {
+      "path": "grp/T0100.tga",
+      "size": 1638444,
+      "etag": "\"d5a1e025d05ef8cba81b88eb2659220dc7ca293ada732215fc89603f23480060\"",
+      "ranges": [
+        [
+          0,
+          1638444,
+          "bd4fb4fcdc7283879d50736419219130d950a7bbc0646b359202a3f184f4cf38"
+        ]
+      ],
+      "localSha256": "bd4fb4fcdc7283879d50736419219130d950a7bbc0646b359202a3f184f4cf38"
+    },
+    {
+      "path": "grp/T0200.tga",
+      "size": 368684,
+      "etag": "\"ce2b1ea9c821bd2e30787871b29222aac34627eeec12ffbf062f042eb6f5267e\"",
+      "ranges": [
+        [
+          0,
+          368684,
+          "bb236c1383ecc83dcf0c058d0257c4f893f82ac7bc9ae9e22ecffc5c1e8c6ea6"
+        ]
+      ],
+      "localSha256": "bb236c1383ecc83dcf0c058d0257c4f893f82ac7bc9ae9e22ecffc5c1e8c6ea6"
+    },
+    {
+      "path": "grp/sys_00011.tga",
+      "size": 470060,
+      "etag": "\"6460496cc4f19ba1d399bf5676dc8351eccd4f162ee7df70a06ccfda5f3e9919\"",
+      "ranges": [
+        [
+          0,
+          470060,
+          "0a08f7a090ddc229cceb1a692ad361c6a4f05ffea76038932f12910bdb696cbe"
+        ]
+      ],
+      "localSha256": "0a08f7a090ddc229cceb1a692ad361c6a4f05ffea76038932f12910bdb696cbe"
+    },
+    {
+      "path": "mv000.pak",
+      "size": 1412323,
+      "etag": "\"1ea18b46e8181896a15b04d7d3f5f21fba848910814b3af5a4eedfccef3d2967\"",
+      "ranges": [
+        [
+          0,
+          1412323,
+          "18123b5117d3db25e2f36ac010127f038205c1c2a7be304ccd1b093d16abae77"
+        ]
+      ],
+      "localSha256": "18123b5117d3db25e2f36ac010127f038205c1c2a7be304ccd1b093d16abae77"
+    },
+    {
+      "path": "script.pak",
+      "size": 4737168,
+      "etag": "\"d55ffca051aeee60de927173c348598485de49ff13ce0944dce134228613a806\"",
+      "ranges": [
+        [
+          0,
+          17715,
+          "03528d773365a127c62b1b0ef375c38f99d63396bc3bc06442c3e3a4d2e32db1"
+        ]
+      ],
+      "localSha256": "3445cf57d0c3b611380769a13745bde01e7557fd5467237a37d882be299f6d63"
+    }
+  ]
+}
