@@ -54,9 +54,9 @@ const contentTypes = new Map([
     [".css", "text/css; charset=utf-8"], [".wasm", "application/wasm"]
 ]);
 
-export async function serveWebPak(site, { port = 0, onRequest = () => {}, localRoot } = {}) {
+export async function serveWebPak(site, { port = 0, onRequest = () => {}, localRoot, game = false } = {}) {
     const root = await realpath(site);
-    const local = localRoot ? await (await import("./local_web_paks.mjs")).localPakOrigin(localRoot) : null;
+    const local = localRoot ? await (await import("./local_web_paks.mjs")).localPakOrigin(localRoot, { includeArtwork: game }) : null;
     const archives = new Map();
     for (const [path, kcap] of [["demo.pak", true], ["IC/demo-lac.pak", false]]) {
         const archive = demoArchive(kcap);
@@ -145,6 +145,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const site = process.argv[2] ?? "build/web-pak/site";
     const port = Number(process.argv[3] ?? 8080);
     const localRoot = process.argv[4];
-    const { url } = await serveWebPak(site, { port, localRoot });
-    console.log(`PAK reader: ${url}/${localRoot ? "?manifest=/local/manifest.json" : ""}\nSynthetic manifest: ${url}/demo/manifest.json`);
+    const game = process.argv.slice(5).includes("--game");
+    const { url } = await serveWebPak(site, { port, localRoot, game });
+    console.log(`${game ? "WA2 game" : "PAK reader"}: ${url}/${localRoot ? "?manifest=/local/manifest.json" : ""}\nSynthetic manifest: ${url}/demo/manifest.json`);
 }

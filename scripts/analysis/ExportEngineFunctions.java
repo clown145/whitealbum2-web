@@ -23,14 +23,15 @@ public class ExportEngineFunctions extends GhidraScript {
         Files.writeString(path,json.toJson(value)+"\n",StandardCharsets.UTF_8);
     }
     @Override public void run() throws Exception {
-        String[] args=getScriptArgs();if(args.length!=3)throw new IllegalArgumentException("output, image SHA, run ID required");
+        String[] args=getScriptArgs();if(args.length!=3 && args.length!=4)throw new IllegalArgumentException("output, image SHA, run ID and optional function address required");
+        Long selected=args.length==4?Long.decode(args[3]):null;
         Path output=Path.of(args[0]);Files.createDirectories(output);
         Set<Long> priority=new HashSet<>(Arrays.asList(0x43b7a0L,0x43b010L,0x43dff0L,0x442010L,0x442180L,0x475430L,0x475760L,0x4776d0L));
         List<Function> functions=new ArrayList<>();
         FunctionIterator iterator=currentProgram.getFunctionManager().getFunctions(true);
         while(iterator.hasNext()){
             Function f=iterator.next();long at=f.getEntryPoint().getOffset();
-            if(!f.isExternal() && ((at>=0x401000L && at<0x4616c0L) || priority.contains(at)))functions.add(f);
+            if(!f.isExternal() && (selected!=null?at==selected:((at>=0x401000L && at<0x4616c0L) || priority.contains(at))))functions.add(f);
         }
         functions.sort(Comparator.comparing((Function f)->!priority.contains(f.getEntryPoint().getOffset()))
             .thenComparingLong(f->f.getEntryPoint().getOffset()));

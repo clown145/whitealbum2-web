@@ -3,12 +3,14 @@
 The tiny console probe prints SDK constants only. It does not create a device,
 window, game process or screen capture, and never opens a source game binary.
 """
+import argparse
 import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -24,14 +26,7 @@ def write(path,text):
     if not path.exists() or path.read_text()!=text:path.write_text(text,encoding='utf-8',newline='\n')
 
 
-def main():
-    kernel=ctypes.WinDLL('kernel32');kernel.GetCurrentProcess.restype=ctypes.c_void_p;kernel.SetPriorityClass.argtypes=[ctypes.c_void_p,ctypes.c_uint]
-    if not kernel.SetPriorityClass(kernel.GetCurrentProcess(),0x4000):raise ctypes.WinError(ctypes.get_last_error())
-    headers={name:(SDK/name).read_text() for name in ('d3d9.h','d3d9types.h','d3d9caps.h')}
-    renderer=(ROOT/'port/direct3d_sdl.cpp').read_text()
-    names=sorted(set(re.findall(r'\bD3D[A-Z_0-9]+\b',renderer))-set(TYPES+ALIASES+['D3DMATRIX','D3D9','D3DPS_VERSION','D3DVS_VERSION']))
-    guids=sorted(set(re.findall(r'\bIID_[A-Za-z0-9_]+\b',renderer))|{'IID_'+name for name in re.findall(r'\bQI\((IDirect\w+),',renderer)})
-    build=ROOT/'build/graphics-abi';build.mkdir(parents=True,exist_ok=True);OUT.mkdir(parents=True,exist_ok=True)
+def windows_values(build,names,guids):
     source=['#define INITGUID','#include <d3d9.h>','#include <cstdio>',
             'int main(int argc,char** argv){if(argc!=2)return 2;auto* f=std::fopen(argv[1],"wb");if(!f)return 3;std::fputs("{\\\"constants\\\":{",f);']
     for index,name in enumerate(names):source.append('std::fprintf(f,"'+(',' if index else '')+'\\\"'+name+'\\\":%u",unsigned('+name+'));')
@@ -49,7 +44,66 @@ def main():
     with (ROOT/'logs/graphics-abi-build.log').open('wb') as log:
         for command in ([ROOT/'tools/python/ziglang/zig.exe','c++','-target','x86_64-windows-gnu','-std=c++20','-O0','-fno-sanitize=all',cpp,'-o',executable], [executable,values]):
             subprocess.run(list(map(str,command)),cwd=ROOT,env=environment,creationflags=flags,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=180)
-    values_json=json.loads(values.read_text())
+    return json.loads(values.read_text())
+
+
+def cross_values(build, sdk, compiler, names, guids):
+    # Emit actual SDK constants into data sections for the same Windows ABI.
+    # No target binary is linked or executed on the build host.
+    source = build / 'sdk_constants.c'
+    values = ['(unsigned int)(' + name + ')' for name in names] + ['sizeof(' + name + ')' for name in TYPES]
+    write(source, '#define INITGUID\n#include <d3d9.h>\nconst unsigned int wa2_values[]={\n' +
+          ',\n'.join(values) + '\n};\nconst GUID *const wa2_guids[]={\n' +
+          ',\n'.join('&' + name for name in guids) + '\n};\n')
+    obj = build / 'sdk_constants.obj'
+    subprocess.run([compiler,'--target=x86_64-w64-windows-gnu','-std=gnu11','-isystem',sdk,
+                    '-c',source,'-o',obj],check=True)
+    raw = obj.read_bytes()
+    machine, section_count, _, table, count, optional, _ = struct.unpack_from('<HHIIIHH', raw)
+    if machine != 0x8664 or optional:
+        raise ValueError('Expected an x86-64 COFF data object')
+    sections = [struct.unpack_from('<II', raw, 20 + i*40 + 16) for i in range(section_count)]
+    strings = table + count * 18
+    symbols = {}
+    i = 0
+    while i < count:
+        at = table + i*18
+        field, value, section, _, _, aux = struct.unpack_from('<8sIhHBB', raw, at)
+        if field[:4] == bytes(4):
+            start = strings + int.from_bytes(field[4:], 'little')
+            name = raw[start:raw.index(b'\0', start)].decode()
+        else:
+            name = field.rstrip(b'\0').decode()
+        if section > 0:
+            length, offset = sections[section-1]
+            symbols[name] = (offset + value, length - value)
+        i += aux + 1
+    def extract(name, fmt):
+        offset, remaining = symbols[name]
+        if remaining < struct.calcsize(fmt):
+            raise ValueError('Truncated SDK value: ' + name)
+        return struct.unpack_from(fmt, raw, offset)
+    words = extract('wa2_values', '<' + 'I' * len(values))
+    return {'constants': dict(zip(names,words)), 'sizes': dict(zip(TYPES,words[len(names):])),
+            'guids': {name:extract(name,'<IHH8B') for name in guids}}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sdk',type=Path,default=SDK,help='Zig MinGW any-windows-any headers')
+    parser.add_argument('--clang',type=Path,help='use this Clang to emit a data-only x64 Windows object')
+    args=parser.parse_args()
+    if os.name=='nt':
+        kernel=ctypes.WinDLL('kernel32');kernel.GetCurrentProcess.restype=ctypes.c_void_p;kernel.SetPriorityClass.argtypes=[ctypes.c_void_p,ctypes.c_uint]
+        if not kernel.SetPriorityClass(kernel.GetCurrentProcess(),0x4000):raise ctypes.WinError(ctypes.get_last_error())
+    elif not args.clang:
+        parser.error('On non-Windows systems specify --clang and --sdk')
+    headers={name:(args.sdk/name).read_text() for name in ('d3d9.h','d3d9types.h','d3d9caps.h')}
+    renderer=(ROOT/'port/direct3d_sdl.cpp').read_text()
+    names=sorted(set(re.findall(r'\bD3D[A-Z_0-9]+\b',renderer))-set(TYPES+ALIASES+['D3DMATRIX','D3D9','D3DPS_VERSION','D3DVS_VERSION']))
+    guids=sorted(set(re.findall(r'\bIID_[A-Za-z0-9_]+\b',renderer))|{'IID_'+name for name in re.findall(r'\bQI\((IDirect\w+),',renderer)})
+    build=ROOT/'build/graphics-abi';build.mkdir(parents=True,exist_ok=True);OUT.mkdir(parents=True,exist_ok=True)
+    values_json=cross_values(build,args.sdk,args.clang,names,guids) if args.clang else windows_values(build,names,guids)
     output=['// Compiler SDK interface facts; no native Windows graphics API is called.', '#pragma once','#include <cstdint>','#include <array>',
             'namespace wa2::graphics::abi {','using DWORD=std::uint32_t;using LONG=std::int32_t;using HRESULT=std::int32_t;',
             'struct GUID {std::uint32_t Data1;std::uint16_t Data2,Data3;std::array<std::uint8_t,8> Data4;bool operator==(const GUID&)const=default;};',
@@ -82,7 +136,7 @@ def main():
              'inline constexpr HRESULT S_OK=0,E_FAIL=std::int32_t(0x80004005u),E_NOINTERFACE=std::int32_t(0x80004002u),E_OUTOFMEMORY=std::int32_t(0x8007000eu);','}']
     write(OUT/'source_abi.hpp','\n'.join(output)+'\n')
     report=dict(schema='wa2.graphics-source-abi.v1',constants=len(names),interface_ids=len(guids),
-                sdk_headers={name:hashlib.sha256((SDK/name).read_bytes()).hexdigest() for name in headers},
+                sdk_headers={name:hashlib.sha256((args.sdk/name).read_bytes()).hexdigest() for name in headers},
                 native_sdk_used_only_for_constant_probe=True,source_executable_opened=False,graphics_device_created=False,screen_access=False,game_launched=False)
     write(OUT/'manifest.json',json.dumps(report,indent=2)+'\n');print('Generated common graphics ABI declarations and',len(names),'SDK constants.')
 

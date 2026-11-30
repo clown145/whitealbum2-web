@@ -145,7 +145,7 @@ public:
         const auto now=std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         if(!event_pump.due(timeout,now))return {};
         std::vector<Event> result;if(initialized){SDL_Event event;if(timeout && SDL_WaitEventTimeout(&event,int(std::min(timeout,50u))))consume(event,result);while(SDL_PollEvent(&event))consume(event,result);}auto widgets=options.widgets->events();result.insert(result.end(),std::make_move_iterator(widgets.begin()),std::make_move_iterator(widgets.end()));return result;}
-    std::uint32_t message_box(std::u16string_view text,std::u16string_view title,std::uint32_t flags)override{enter();initialize();std::vector<SDL_MessageBoxButtonData> buttons;
+    std::uint32_t message_box(std::u16string_view text,std::u16string_view title,std::uint32_t flags)override{enter();initialize();if(const auto selected=options.widgets->message_box(text,title,flags))return *selected;std::vector<SDL_MessageBoxButtonData> buttons;
         const auto add=[&](int id,const char* label){buttons.push_back({id==1 || id==6?SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT:0u,id,label});};
         switch(flags&15){case 0:add(1,"OK");break;case 1:add(1,"OK");add(2,"Cancel");break;case 2:add(3,"Abort");add(4,"Retry");add(5,"Ignore");break;case 3:add(6,"Yes");add(7,"No");add(2,"Cancel");break;case 4:add(6,"Yes");add(7,"No");break;case 5:add(4,"Retry");add(2,"Cancel");break;default:throw std::runtime_error("unsupported message box button set");}
         const auto caption=utf8(title),message=utf8(text);SDL_MessageBoxData data{(flags&0x10)?SDL_MESSAGEBOX_ERROR:SDL_MESSAGEBOX_INFORMATION,window,caption.c_str(),message.c_str(),int(buttons.size()),buttons.data(),nullptr};int selected{};

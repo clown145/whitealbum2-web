@@ -10,12 +10,14 @@ ROOT=Path(__file__).resolve().parent.parent
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--out',type=Path,default=ROOT/'generated'/'wa2-win64')
+    parser.add_argument('--input',type=Path,default=ROOT/'WA2_chs.exe',help='Authorized static-analysis input matching the profile SHA-256')
     parser.add_argument('--profile',type=Path,default=ROOT/'config'/'wa2.json')
     parser.add_argument('--tool',type=Path,default=ROOT/'build'/'winrecomp'/'winrecomp.exe')
     args=parser.parse_args()
-    exe=ROOT/'WA2_chs.exe';tool=args.tool.resolve()
+    exe=args.input.resolve();tool=args.tool.resolve()
     profile=json.loads(args.profile.read_text())
     if hashlib.sha256(exe.read_bytes()).hexdigest()!=profile['sha256']:raise ValueError('Input does not match the target profile')
+    (ROOT/'logs').mkdir(exist_ok=True)
     seeds=[]
     for seed in profile['seeds']:seeds+=['--seed',hex(seed)]
     subprocess.run([str(tool),'coverage',str(exe),str(ROOT/'logs'/'coverage.json'),*seeds],check=True)

@@ -218,7 +218,7 @@ bool build(wr::Cpu& cpu,wr::Memory& memory,SpriteCommand& command,const std::arr
                 tile.vertices[n]={sub(px,half),sub(py,half),sf(0xa8),sf(0xac+n*4),colour,secondary,single->uv[n][0],single->uv[n][1]};}
         }
         command.tiles=tile_buffer;
-        if(memo && !std::fetestexcept(FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW))glyph_geometry.remember(key,command.tiles);
+        if(memo && !wa2::math::detail::NativeEnvironment::geometry_exceptions())glyph_geometry.remember(key,command.tiles);
         return true;
     }
     std::array<float,18> left{},right{},top{},bottom{},tx{},ty{};
@@ -234,11 +234,12 @@ bool build(wr::Cpu& cpu,wr::Memory& memory,SpriteCommand& command,const std::arr
             out={sub(px,half),sub(py,half),sf(0xa8),sf(0xac+n*4),colour,secondary,n&1?right[x+1]:left[x],n>>1?bottom[y]:top[y+1]};
         }
     }
-    command.tiles=tile_buffer;if(memo && !std::fetestexcept(FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW))glyph_geometry.remember(key,command.tiles);return true;
+    command.tiles=tile_buffer;if(memo && !wa2::math::detail::NativeEnvironment::geometry_exceptions())glyph_geometry.remember(key,command.tiles);return true;
 }
 }
 NativeSpriteCounts native_sprite_counts(){return counts;}
 bool native_draw_sprite(wr::Cpu& cpu,wr::Memory& memory,const SpriteSource& source){
+    if constexpr(!wa2::math::ScalarResult::reports_exceptions)return false;
     auto* service=SpriteService::find(memory);if(!service || cpu.eip!=source.sprite_entry)return false;
     if(cpu.fp.bytes[4] || (cpu.fp.get16(0)&0xf3f)!=0x3f){++counts.declined;++counts.fp_declined;return false;}
     if(current_native_calls && !current_native_calls->remaining)return false;
@@ -250,7 +251,7 @@ bool native_draw_sprite(wr::Cpu& cpu,wr::Memory& memory,const SpriteSource& sour
         std::array<std::uint8_t,256> snapshot;memory.copy_out(sprite,snapshot);
         if(read<std::int16_t>(snapshot.data(),0x48)>=0 && std::uint64_t(sprite)<std::uint64_t(source.globals+12) && std::uint64_t(sprite)+256>std::uint64_t(source.globals+8))return false;
         capability_filter=read<std::uint32_t>(snapshot.data(),0x40)==2 && memory.load((source.globals+0x42c),32);
-        if(!build(cpu,memory,command,snapshot,memory.load(sp+8,32),false,false,source) || std::fetestexcept(FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW)){++counts.declined;return false;}
+        if(!build(cpu,memory,command,snapshot,memory.load(sp+8,32),false,false,source) || wa2::math::detail::NativeEnvironment::geometry_exceptions()){++counts.declined;return false;}
         // Weather populates two banks of 400 records, starting at sprite slot 81.
         constexpr std::uint32_t stride=256;const auto first_weather=source.first_weather;
         const auto offset=sprite-first_weather;
@@ -340,7 +341,7 @@ bool draw_glyph(wr::Cpu& cpu,wr::Memory& memory,bool& defer,const SpriteSource& 
         // tile. All source intermediates are exact at PC24, PC53 and PC64.
         // Crossings and other floating geometry retain their original body
         // at wider precision; never change the caller's control word.
-        if(precision){++glyph_counts.declined;return false;}
+        if(precision || !wa2::math::ScalarResult::reports_exceptions){++glyph_counts.declined;return false;}
         wa2::math::detail::NativeEnvironment environment;
         const auto put=[&]<class T>(unsigned at,T value){std::memcpy(sprite.data()+at,&value,sizeof(value));};
         const auto i=[&](unsigned n){return std::bit_cast<std::int32_t>(args[n]);};
@@ -359,7 +360,7 @@ bool draw_glyph(wr::Cpu& cpu,wr::Memory& memory,bool& defer,const SpriteSource& 
         const float cell_size=i(8)<2?40.f:24.f;
         const auto u=add(f(5),mul(float(index%80),cell_size)),v=add(mul(float(index/80),cell_size),f(5));
         put(0xbc,u);put(0xc0,add(f(6),u));put(0xc4,v);put(0xc8,add(v,f(6)));put(0x3c,1u);
-        if(!build(cpu,memory,command,sprite,0,true,false,source) || std::fetestexcept(FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW|FE_UNDERFLOW)){++glyph_counts.declined;return false;}
+        if(!build(cpu,memory,command,sprite,0,true,false,source) || wa2::math::detail::NativeEnvironment::geometry_exceptions()){++glyph_counts.declined;return false;}
         }
         if(ticket){
             try{glyph_commands.capture(memory,scope,glyph_index,source,*ticket,command);}

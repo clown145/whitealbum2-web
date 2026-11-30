@@ -29,12 +29,21 @@
 #include "../SDL_egl_c.h"
 
 /* OpenGLES functions */
+#ifdef WA2_BROWSER_WEBGL
+/* WA2 browser build: WebGL on the owner of the DOM canvas. */
+extern void *Emscripten_GLES_GetProcAddress(_THIS, const char *name);
+extern void Emscripten_GLES_UnloadLibrary(_THIS);
+extern int Emscripten_GLES_SetSwapInterval(_THIS, int interval);
+extern int Emscripten_GLES_GetSwapInterval(_THIS);
+extern void Emscripten_GLES_DeleteContext(_THIS, SDL_GLContext context);
+#else
 #define Emscripten_GLES_GetAttribute SDL_EGL_GetAttribute
 #define Emscripten_GLES_GetProcAddress SDL_EGL_GetProcAddress
 #define Emscripten_GLES_UnloadLibrary SDL_EGL_UnloadLibrary
 #define Emscripten_GLES_SetSwapInterval SDL_EGL_SetSwapInterval
 #define Emscripten_GLES_GetSwapInterval SDL_EGL_GetSwapInterval
 #define Emscripten_GLES_DeleteContext SDL_EGL_DeleteContext
+#endif
 
 extern int Emscripten_GLES_LoadLibrary(_THIS, const char *path);
 extern SDL_GLContext Emscripten_GLES_CreateContext(_THIS, SDL_Window * window);

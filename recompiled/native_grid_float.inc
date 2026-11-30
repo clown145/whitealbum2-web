@@ -11,6 +11,9 @@ template<bool DeferredStatus=false,bool Normalized=true,bool Empty=false,bool Sc
     std::array<float,8> values_{};
     unsigned source_top_{},top_{};std::uint8_t tags_{},loaded_{},changed_{},entry_tags_{},entry_holes_{};
     fp::Environment environment_;
+    // With no observable host flags, use the explicit exact comparison below
+    // on each operation to reconstruct source Inexact and RoundUp bits.
+    static constexpr bool defer_exceptions = DeferredStatus && wa2::math::ScalarResult::reports_exceptions;
     bool round_unknown_{};
     std::uint64_t instruction_,data_;std::uint16_t opcode_;
     unsigned slot(unsigned n)const{return (top_+n)&7;}
@@ -69,7 +72,7 @@ template<bool DeferredStatus=false,bool Normalized=true,bool Empty=false,bool Sc
         if(environment_.control&0xf00)throw GridDeclined{};
         if(digit==5 || digit==7){std::swap(left,right);digit^=1;}
         const auto a=std::bit_cast<std::uint32_t>(left),b=std::bit_cast<std::uint32_t>(right);
-        if constexpr(DeferredStatus){
+        if constexpr(defer_exceptions){
             float result{};bool exact_zero{};
             if(digit==0){result=left+right;exact_zero=left==-right;}
             else if(digit==4){result=left-right;exact_zero=left==right;}
@@ -126,9 +129,9 @@ public:
     }
     [[gnu::always_inline]] std::uint16_t word(unsigned offset)const{
         if(offset==0)return environment_.control;
-        if constexpr(DeferredStatus){
+        if constexpr(defer_exceptions){
             if(round_unknown_)throw GridDeclined{};
-            return std::uint16_t(environment_.status|(std::fetestexcept(FE_INEXACT)?fp::Inexact:0));
+            return std::uint16_t(environment_.status|(wa2::math::detail::NativeEnvironment::inexact()?fp::Inexact:0));
         }
         return environment_.status;
     }
@@ -250,7 +253,7 @@ public:
         if constexpr(Scalar){static_assert(Depth<=8);top_=(8-Depth)&7;tags_|=std::uint8_t(std::rotl(std::uint8_t((1u<<Depth)-1),int(top_))&~entry_holes_);update_top();}
     }
     void commit(){
-        if constexpr(DeferredStatus)environment_.status=word(2);
+        if constexpr(defer_exceptions)environment_.status=word(2);
         for(unsigned n=0;n<8;++n){const auto at=slot(n);const auto value=changed_&(1u<<at)?representation(values_[at]):original_[at];
             cpu_.fp.put64(32+n*16,value.significand);cpu_.fp.put16(40+n*16,value.sign_exponent);}
         cpu_.fp.bytes[4]=std::rotl(tags_,int(source_top_));cpu_.fp.put16(0,environment_.control);cpu_.fp.put16(2,environment_.status);

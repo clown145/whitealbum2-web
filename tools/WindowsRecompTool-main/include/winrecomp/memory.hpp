@@ -6,6 +6,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -40,7 +41,12 @@ public:
     // memory operand and yields before any executable-page store.
     struct NativePage {std::uint8_t* data{};U32 permissions{},length{};};
     using NativeIndex=std::array<NativePage,1024>;
-    static_assert(sizeof(NativePage)==16);
+    // The legacy x64 page walker uses an eight-byte host pointer followed by
+    // two guest words. Shared AOT code uses typed fields on every host.
+    static_assert(offsetof(NativePage,data)==0);
+    static_assert(offsetof(NativePage,permissions)==sizeof(std::uint8_t*));
+    static_assert(offsetof(NativePage,length)==sizeof(std::uint8_t*)+sizeof(U32));
+    static_assert(sizeof(NativePage)==sizeof(std::uint8_t*)+2*sizeof(U32));
 private:
     struct PageDelete {
         NativeMemoryArena* arena{};U32 at{};
@@ -88,7 +94,7 @@ private:
         if(execution_owner_!=this)guard.lock();return guard;
     }
     static void bounds(U32 a,std::size_t n) {
-        if(n>0x100000000ull || std::uint64_t(a)+n>0x100000000ull)
+        if(n>0x100000000ull-a)
             throw GuestFault(FaultKind::memory,a,"guest range wraps");
     }
     Region& region(U32 a) {

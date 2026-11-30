@@ -63,7 +63,7 @@ node scripts/serve_web_pak.mjs build/web-pak/site 8080 build/web-local-paks
 
 ## 和完整浏览器移植的关系
 
-当前可构建的 Web 目标是 `pak-module`，覆盖浏览器上的文件描述符读取、目录解析与成员解压。本体游戏的共享入口是 `wa2::host::run(Startup)`，对应 `hosts/shared/startup.cpp`。完整 Web 宿主还需经 `Startup.mount_resources` 挂接 `/wa2`、接入窗口与呈现、输入、音频和可写存档，并链接与现有宿主相同的静态生成函数和初始化镜像。构建输入包括 `generated/shared-aot/sources.cmake` 及其 C++ 源文件、`generated/static-data/image.cpp` 等私有产物。公开仓库提供的查看器可以独立构建，整部游戏的 Web AOT 链接目标和可玩性验证仍待完成。[共享启动入口](../hosts/shared/startup.cpp) · [AOT 构建配置](../recompiled/CMakeLists.txt) · [移植约定](../config/porting_contract.json)
+查看器的独立目标 `pak-module` 构建到 `build/web-pak/site/`，用于校验文件描述符、目录、解压和网络区间。本篇游戏的目标 `wa2-game` 构建到 `build/web-game/site/`，链接共用静态函数与初始化镜像，进入 `wa2::host::run(Startup)`。两个站点都可读取同一份本地 PAK 清单。游戏宿主的私有输入、构建命令及启动地址见[本篇浏览器宿主](WEB_GAME.md)。
 
 ## 复现组件验收
 

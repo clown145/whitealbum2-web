@@ -1,9 +1,10 @@
-"""Preserve initial RAM from an EXISTING build object, without reading an EXE.
+"""Prepare initial RAM from a cached build object or an explicitly selected image copy.
 
 The cached CFG supplies section/import metadata. This is data copying from a
 previous link input, not discovery, disassembly, or translation. The code bytes
 are never executed by the host; the shared AOT supplies all executable bodies.
 """
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -18,43 +19,54 @@ def write(path,value):
     if not path.exists() or path.read_text()!=value:path.write_text(value,encoding='utf-8',newline='\n')
 
 
-def main():
+def cached_payload_offset(source, payload_size):
+    header=source.read(20)
+    machine,count,_,symbols,symbol_count,optional,_=struct.unpack('<HHIIIHH',header)
+    if machine!=0x8664 or count!=4 or optional:raise ValueError('unexpected cached object format')
+    sections=[]
+    for _ in range(count):
+        fields=struct.unpack('<8sIIIIIIHHI',source.read(40));sections.append(fields)
+    data_sections=[s for s in sections if s[0].rstrip(b'\0')==b'.rdata']
+    if len(data_sections)!=1:raise ValueError('cached image storage is ambiguous')
+    cached=data_sections[0]
+    if cached[3]!=payload_size or payload_size!=1220096:
+        raise ValueError('cached data size differs from existing CFG metadata')
+    # Validate the two assembler symbols, without parsing source headers.
+    source.seek(symbols+symbol_count*18)
+    string_size=struct.unpack('<I',source.read(4))[0]
+    strings=b'\0\0\0\0'+source.read(string_size-4)
+    source.seek(symbols);names={};index=0
+    while index<symbol_count:
+        raw=source.read(18);name,value,section,_,_,aux=struct.unpack('<8sIhHBB',raw)
+        if name[:4]==b'\0'*4:
+            offset=struct.unpack_from('<I',name,4)[0];name=strings[offset:].split(b'\0',1)[0]
+        else:name=name.rstrip(b'\0')
+        names[name]=(value,section)
+        source.seek(aux*18,1);index+=aux+1
+    section_index=sections.index(cached)+1
+    if names.get(b'wa2_image_begin')!=(0,section_index) or names.get(b'wa2_image_end')!=(payload_size,section_index):
+        raise ValueError('cached data assembler symbols disagree')
+    return cached[4]
+
+
+def prepare(image_copy=None, chunks_only=False):
     graph=json.loads((ROOT/'logs/cfg.json').read_text());metadata=graph['image']
     native=json.loads((ROOT/'port/native_functions.json').read_text())
     loops=json.loads((ROOT/'config/native_loops.json').read_text())['loops']
     identity=native['input_sha256']
     code,=[section for section in metadata['sections'] if section['characteristics']&0x20000000]
     code_base=metadata['image_base']+code['rva']
-    # Only this exact prior build input is accepted. Do not fall back to an
-    # executable, rebuild its .incbin rule, or scan the filesystem for binaries.
-    with OBJECT.open('rb') as source:
-        header=source.read(20)
-        machine,count,_,symbols,symbol_count,optional,_=struct.unpack('<HHIIIHH',header)
-        if machine!=0x8664 or count!=4 or optional:raise ValueError('unexpected cached object format')
-        sections=[]
-        for _ in range(count):
-            fields=struct.unpack('<8sIIIIIIHHI',source.read(40));sections.append(fields)
-        data_sections=[s for s in sections if s[0].rstrip(b'\0')==b'.rdata']
-        if len(data_sections)!=1:raise ValueError('cached image storage is ambiguous')
-        cached=data_sections[0]
-        payload_size=max(s['raw_offset']+s['raw_size'] for s in metadata['sections'])
-        if cached[3]!=payload_size or payload_size!=1220096:
-            raise ValueError('cached data size differs from existing CFG metadata')
-        # Validate the two assembler symbols, without parsing source headers.
-        source.seek(symbols+symbol_count*18)
-        string_size=struct.unpack('<I',source.read(4))[0]
-        strings=b'\0\0\0\0'+source.read(string_size-4)
-        source.seek(symbols);names={};index=0
-        while index<symbol_count:
-            raw=source.read(18);name,value,section,_,_,aux=struct.unpack('<8sIhHBB',raw)
-            if name[:4]==b'\0'*4:
-                offset=struct.unpack_from('<I',name,4)[0];name=strings[offset:].split(b'\0',1)[0]
-            else:name=name.rstrip(b'\0')
-            names[name]=(value,section)
-            source.seek(aux*18,1);index+=aux+1
-        section_index=sections.index(cached)+1
-        if names.get(b'wa2_image_begin')!=(0,section_index) or names.get(b'wa2_image_end')!=(payload_size,section_index):
-            raise ValueError('cached data assembler symbols disagree')
+    payload_size=max(s['raw_offset']+s['raw_size'] for s in metadata['sections'])
+    # Opening a game image requires the caller to supply the authorized copy.
+    # Existing offline builds retain the cached COFF input and its checks.
+    with (image_copy or OBJECT).open('rb') as source:
+        if image_copy:
+            image = source.read()
+            if len(image) != payload_size or hashlib.sha256(image).hexdigest() != identity:
+                raise ValueError('Authorized image copy does not match the shared AOT profile')
+            payload_offset = 0
+        else:
+            payload_offset = cached_payload_offset(source, payload_size)
         OUT.mkdir(parents=True,exist_ok=True)
         chunks=[]
         # Keep the original data and code-address space intact, including data
@@ -62,7 +74,7 @@ def main():
         # they are never decoded or used as host-executable instructions.
         for name,offset,size in [('headers',0,min(s['raw_offset'] for s in metadata['sections']))]+[
                 (s['name'].lstrip('.'),s['raw_offset'],s['raw_size']) for s in metadata['sections']]:
-            source.seek(cached[4]+offset);value=source.read(size)
+            source.seek(payload_offset+offset);value=source.read(size)
             if len(value)!=size:raise ValueError('truncated cached initial data')
             if name==code['name'].lstrip('.'):
                 for instruction in graph['instructions']:
@@ -75,7 +87,10 @@ def main():
           f'inline constexpr std::uint32_t static_code_base={code_base}u;\n'+
           f'extern const std::uint8_t static_code_bytes[{code["raw_size"]}];\n'+
           'struct NativeCodeContract {std::uint32_t entry,size;};\nstd::span<const NativeCodeContract> native_code_contracts() noexcept;\n}\n')
-    cpp=['// Initial RAM from a prior build input. No source EXE read or parsed.',
+    if chunks_only:
+        return
+    origin = '// Initial RAM from SHA-verified static input.' if image_copy else '// Initial RAM from a prior build input. No source EXE read or parsed.'
+    cpp=[origin,
          '#include <winrecomp/image.hpp>','#include <algorithm>','#include "static_data.hpp"','namespace wa2::aot {']
     for chunk in chunks:
         symbol='static_code_bytes' if chunk['name']==code['name'].lstrip('.') else chunk['name']
@@ -114,16 +129,21 @@ def main():
         for entry in metadata[kind]:cpp.append(f'image.{kind}.insert({entry}u);')
     cpp+=['return image;','}','}']
     write(OUT/'image.cpp','\n'.join(cpp)+'\n')
-    report=dict(schema='wa2.cached-static-data.v1',cached_object=str(OBJECT.relative_to(ROOT)),
+    report=dict(schema='wa2.cached-static-data.v1',cached_object=None if image_copy else str(OBJECT.relative_to(ROOT)),
                 metadata_source='logs/cfg.json',chunks=chunks,bytes=payload_size,
                 known_instruction_locations_checked=len(graph['instructions']),native_gateway_contracts=len(native['functions']),
                 native_loop_contracts=len(loops),
                 native_loop_range_contracts=len(loops)-len(closure_loops),
                 shared_aot_closure_loop_contracts=closure_loops,
-                source_executable_opened=False,source_executable_parsed=False,
+                source_executable_opened=bool(image_copy),source_executable_parsed=False,
                 instruction_discovery=False,guest_bytes_executed=False)
     write(OUT/'manifest.json',json.dumps(report,indent=2)+'\n')
-    print(f'Preserved {payload_size} bytes of initial RAM from the existing build object only.')
+    print(f'Preserved {payload_size} bytes of initial RAM.')
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image-copy', type=Path, help='Explicitly authorized, SHA-matched Main executable copy')
+    parser.add_argument('--chunks-only', action='store_true', help='Prepare initial bytes for callback and weather generation')
+    args = parser.parse_args()
+    prepare(args.image_copy, args.chunks_only)

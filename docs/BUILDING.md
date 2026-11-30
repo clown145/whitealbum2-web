@@ -265,8 +265,9 @@ the paths used by `scripts/generate_shared_aot.py`,
 `scripts/prepare_static_data.py` and the verification scripts. It does not open,
 hash or analyze the original EXE. Missing cached inputs are an explicit
 prerequisite failure; do not work around this by running the old EXE-based build
-entry points. A reproducible public bootstrap for these private inputs remains
-unfinished.
+entry points. When explicitly authorized to perform fresh static analysis of
+the SHA-matching Main input, use the [browser host recovery procedure](WEB_GAME.md)
+to regenerate the shared source, initial data and analysis records.
 
 The omitted extension callback `0x456650` additionally uses the existing
 `build/source-analysis/functions-typed/00456650.c` and `.json` records plus

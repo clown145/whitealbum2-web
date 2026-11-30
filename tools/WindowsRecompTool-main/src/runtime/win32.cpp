@@ -802,12 +802,15 @@ void install_win32(Process& p) {
         if(from_files){const auto error=from_files->move(mounted_name(q,from),mounted_name(q,to));if(error)q.set_error(error);return error?0:1;}
 #ifdef _WIN32
         if(!::MoveFileW(from.c_str(),to.c_str())){q.set_error(::GetLastError());return 0;}
-#else
+#elif defined(SYS_renameat2)
         // RENAME_NOREPLACE preserves Windows' no-clobber contract atomically.
         if(::syscall(SYS_renameat2,AT_FDCWD,from.c_str(),AT_FDCWD,to.c_str(),1)){
             if(errno==ENOSYS || errno==EXDEV)throw GuestFault(FaultKind::unsupported,q.cpu.eip,"portable atomic MoveFile is unavailable for this filesystem");
             q.set_error(errno==EEXIST?183:file_error(errno));return 0;
         }
+#else
+        // Portable hosts route their save namespace through mutable_files above.
+        throw GuestFault(FaultKind::unsupported,q.cpu.eip,"atomic MoveFile is unavailable for this filesystem");
 #endif
         return 1;});
     // The guest sees one virtual drive, rooted at --root. Do not leak unrelated

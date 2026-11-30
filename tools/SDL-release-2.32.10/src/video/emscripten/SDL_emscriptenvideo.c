@@ -35,6 +35,9 @@
 #include "SDL_emscriptenframebuffer.h"
 #include "SDL_emscriptenevents.h"
 #include "SDL_emscriptenmouse.h"
+#ifdef __EMSCRIPTEN_PTHREADS__
+#include <emscripten/threading.h>
+#endif
 
 #define EMSCRIPTENVID_DRIVER_NAME "emscripten"
 
@@ -199,7 +202,11 @@ static int Emscripten_GetDisplayDPI(_THIS, SDL_VideoDisplay *display, float *ddp
 
 static void Emscripten_PumpEvents(_THIS)
 {
-    /* do nothing. */
+#ifdef __EMSCRIPTEN_PTHREADS__
+    /* HTML5 callbacks are proxied to the registering pthread. A synchronous
+       application loop may not otherwise yield to its JavaScript event loop. */
+    emscripten_current_thread_process_queued_calls();
+#endif
 }
 
 static int Emscripten_CreateWindow(_THIS, SDL_Window *window)
@@ -248,7 +255,7 @@ static int Emscripten_CreateWindow(_THIS, SDL_Window *window)
         }
     }
 
-#ifdef SDL_VIDEO_OPENGL_EGL
+#if defined(SDL_VIDEO_OPENGL_EGL) && !defined(WA2_BROWSER_WEBGL)
     if (window->flags & SDL_WINDOW_OPENGL) {
         if (!_this->egl_data) {
             if (SDL_GL_LoadLibrary(NULL) < 0) {
@@ -315,7 +322,7 @@ static void Emscripten_DestroyWindow(_THIS, SDL_Window *window)
         data = (SDL_WindowData *)window->driverdata;
 
         Emscripten_UnregisterEventHandlers(data);
-#ifdef SDL_VIDEO_OPENGL_EGL
+#if defined(SDL_VIDEO_OPENGL_EGL) && !defined(WA2_BROWSER_WEBGL)
         if (data->egl_surface != EGL_NO_SURFACE) {
             SDL_EGL_DestroySurface(_this, data->egl_surface);
             data->egl_surface = EGL_NO_SURFACE;

@@ -1,8 +1,16 @@
 #pragma once
+#include <cfenv>
 #include <cstdint>
+#include <optional>
 #include <span>
 namespace wa2::math {
-struct ScalarResult {double value;std::uint16_t exceptions;};
+struct ScalarResult {
+    double value;
+    std::optional<std::uint16_t> exceptions;
+    // Value-only callers can use ordinary arithmetic on hosts without sticky
+    // IEEE flags. A guest-state gateway must leave those calls to the AOT body.
+    static constexpr bool reports_exceptions = FE_ALL_EXCEPT != 0;
+};
 // Ordinary native math. The exception bits use IEEE invalid/divide/overflow/
 // underflow/inexact positions 0/2/3/4/5, independent of the host fenv layout.
 // Finite inputs and nearest rounding are the admitted source CRT contract.

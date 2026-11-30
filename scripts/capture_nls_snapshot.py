@@ -39,6 +39,10 @@ def main():
         for scalar,value in cases[name]:
             one=(c.c_uint16*1)(scalar);mapped=(c.c_uint16*4)()
             if mapping(0x804,flag,one,1,mapped,4)!=1 or mapped[0]!=value:raise ValueError('contextual case mapping at '+hex(scalar))
+    write_snapshot(rows,cases,{})
+
+
+def write_snapshot(rows,cases,provenance):
     text=['// Local Windows NLS responses to synthetic BMP buffers. Data only.',
           '#pragma once','#include <cstdint>','#include <span>','namespace wa2::platform::compat {',
           'struct NlsRange {std::uint16_t first,last,ctype1,ctype2,ctype3;};',
@@ -51,7 +55,7 @@ def main():
     report=dict(schema='wa2.common-nls-snapshot.v1',source='Local Windows NLS responses to synthetic BMP buffers',
                 scalar_count=65536,classification_ranges=len(rows),case_mappings={k:len(v) for k,v in cases.items()},
                 locale=0x804,contextual_case_mappings_admitted=False,sha256=hashlib.sha256(content.encode()).hexdigest(),
-                source_executable_opened=False,resources_opened=False,screen_access=False,game_launched=False)
+                source_executable_opened=False,resources_opened=False,screen_access=False,game_launched=False,**provenance)
     (OUT/'nls_snapshot.json').write_text(json.dumps(report,indent=2)+'\n')
     print('Captured common BMP character metadata:',len(rows),'ranges;',sum(map(len,cases.values())),'case mappings.')
 

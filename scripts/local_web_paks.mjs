@@ -103,7 +103,7 @@ function finish(res, code, headers = {}) {
     res.end();
 }
 
-export async function localPakOrigin(root) {
+export async function localPakOrigin(root, { includeArtwork = false } = {}) {
     // The parent path may have a normal OS alias (e.g. /var on macOS). The
     // user-selected leaf itself, IC and the exposed files must be real nodes.
     const selected = resolve(root);
@@ -118,11 +118,23 @@ export async function localPakOrigin(root) {
         const dir = join(base, ic[0].name);
         directories.push([dir, await checkDirectory(dir), 'IC/', await readdir(dir, { withFileTypes: true })]);
     }
+    // Main's Chinese patch supplies loose title/menu artwork in grp/. Only
+    // copy and serve those asset types when starting the game host.
+    if (includeArtwork) {
+        for (const [parent, , prefix, children] of [...directories]) {
+            const groups = children.filter(item => item.isDirectory() && item.name.toLowerCase() === 'grp');
+            if (groups.length > 1) throw new Error('Ambiguous grp directories in local copy');
+            if (!groups.length) continue;
+            const dir = join(parent, groups[0].name);
+            directories.push([dir, await checkDirectory(dir), prefix + 'grp/',
+                await readdir(dir, { withFileTypes: true }), true]);
+        }
+    }
     const paths = new Set();
     const files = new Map();
-    for (const [dir, info, logical, children] of directories) {
+    for (const [dir, info, logical, children, artwork] of directories) {
         for (const item of children.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
-            if (!item.isFile() || !/\.pak$/i.test(item.name) || item.name.startsWith('.')) continue;
+            if (!item.isFile() || item.name.startsWith('.') || !(artwork ? /\.tga$/i : /\.pak$/i).test(item.name)) continue;
             if (/[\\:%?#\x00-\x1f\x7f]/u.test(item.name)) throw new Error('Unsafe PAK filename in copied directory');
             const path = logical + item.name;
             const folded = path.toLowerCase();

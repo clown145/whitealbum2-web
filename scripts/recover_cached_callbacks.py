@@ -6,6 +6,7 @@ with already-decoded listing operands, checked against the existing C++ corpus.
 Private listing, generated bodies and addresses remain outside public source.
 """
 from collections import defaultdict
+import argparse
 import copy
 import ctypes
 import hashlib
@@ -70,16 +71,26 @@ def extend(graph, bodies, provenance, root=ROOT):
 def main():
     from cached_operands import parse, serialize
     import generate_shared_aot as a
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel.GetCurrentProcess.restype = ctypes.c_void_p
-    kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-    if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000):
-        raise ctypes.WinError(ctypes.get_last_error())
-    kernel.SetErrorMode(0x8003)
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--emitter', type=Path, help='Native emit_cached_operands built from scripts/analysis/winrecomp')
+    args = parser.parse_args()
+    helper = args.emitter.resolve() if args.emitter else None
+    if not helper and os.name != 'nt':
+        parser.error('Supply --emitter from the emit_cached_operands CMake target')
+    if helper and not helper.is_file():
+        parser.error('Emitter does not exist: ' + str(helper))
+    flags = 0
     environment = os.environ.copy()
-    environment.update(TEMP=str(ROOT/'build/temp'), TMP=str(ROOT/'build/temp'),
-        ZIG_GLOBAL_CACHE_DIR=str(ROOT/'build/zig-cache'), ZIG_LOCAL_CACHE_DIR=str(ROOT/'build/zig-local'))
+    if os.name == 'nt':
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000):
+            raise ctypes.WinError(ctypes.get_last_error())
+        kernel.SetErrorMode(0x8003)
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        environment.update(TEMP=str(ROOT/'build/temp'), TMP=str(ROOT/'build/temp'),
+            ZIG_GLOBAL_CACHE_DIR=str(ROOT/'build/zig-cache'), ZIG_LOCAL_CACHE_DIR=str(ROOT/'build/zig-local'))
     CACHE.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     def run(command, label):
@@ -89,8 +100,11 @@ def main():
             try:
                 code = child.wait(180)
             except subprocess.TimeoutExpired:
-                subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'], creationflags=flags,
-                    stdout=log, stderr=subprocess.STDOUT, timeout=15)
+                if os.name == 'nt':
+                    subprocess.run(['taskkill','/PID',str(child.pid),'/T','/F'], creationflags=flags,
+                        stdout=log, stderr=subprocess.STDOUT, timeout=15)
+                else:
+                    child.kill()
                 child.wait(15)
                 raise
             if code:
@@ -281,12 +295,13 @@ def main():
     models = {pc: parse(selected[pc]) for pc,source in templates.items() if source is None}
     base = ROOT/'tools/WindowsRecompTool-main'
     zydis = base/'third_party/zydis'
-    helper = CACHE/'emit_cached_operands.exe'
-    run([ROOT/'tools/python/ziglang/zig.exe','c++','-target','x86_64-windows-gnu','-std=c++20','-O1',
-        '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-DZYDIS_STATIC_BUILD','-DZYCORE_STATIC_BUILD',
-        '-I'+str(ROOT),'-I'+str(base/'include'),'-I'+str(zydis/'include'),'-I'+str(zydis/'dependencies/zycore/include'),
-        ROOT/'scripts/analysis/emit_cached_operands.cpp',ROOT/'build/winrecomp/third_party/zydis/libZydis.a',
-        ROOT/'build/winrecomp/third_party/zydis/zycore/libZycore.a','-o',helper], 'emitter-build')
+    if helper is None:
+        helper = CACHE/'emit_cached_operands.exe'
+        run([ROOT/'tools/python/ziglang/zig.exe','c++','-target','x86_64-windows-gnu','-std=c++20','-O1',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-DZYDIS_STATIC_BUILD','-DZYCORE_STATIC_BUILD',
+            '-I'+str(ROOT),'-I'+str(base/'include'),'-I'+str(zydis/'include'),'-I'+str(zydis/'dependencies/zycore/include'),
+            ROOT/'scripts/analysis/emit_cached_operands.cpp',ROOT/'build/winrecomp/third_party/zydis/libZydis.a',
+            ROOT/'build/winrecomp/third_party/zydis/zycore/libZycore.a','-o',helper], 'emitter-build')
     def render(items, name):
         source = CACHE/(name+'.txt')
         output = CACHE/(name+'.cpp')

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { localPakOrigin } from '../scripts/local_web_paks.mjs';
 
-async function fixture(t) {
+async function fixture(t, { includeArtwork = false } = {}) {
     const temp = await mkdtemp(join(tmpdir(), 'wa2-local-origin-'));
     const root = join(temp, 'copy');
     await mkdir(join(root, 'ic'), { recursive: true });
@@ -21,7 +21,10 @@ async function fixture(t) {
     await writeFile(join(root, 'other', 'unused.pak'), 'other directory');
     await symlink(join(temp, 'outside.pak'), join(root, 'excluded.pak'));
     t.after(() => rm(temp, { recursive: true, force: true }));
-    const origin = await localPakOrigin(root);
+    await mkdir(join(root, 'grp'));
+    await writeFile(join(root, 'grp', 'menu.tga'), 'menu');
+    await writeFile(join(root, 'grp', 'private.dat'), 'excluded');
+    const origin = await localPakOrigin(root, { includeArtwork });
     const requests = [];
     const server = createServer(async (req, res) => {
         try {
@@ -108,4 +111,14 @@ test('refuses changed bytes, symlink substitutions and case-ambiguous inputs', a
     await writeFile(join(root, 'FONT.pak'), 'ambiguity');
     if ((await stat(file)).ino !== (await stat(join(root, 'FONT.pak'))).ino)
         await assert.rejects(localPakOrigin(root), /Ambiguous/);
+});
+
+test('game serves loose translated artwork from the selected copy', async t => {
+    const { get } = await fixture(t, { includeArtwork: true });
+    const manifest = await (await get('manifest.json')).json();
+    assert.ok(manifest.files.some(entry => entry.path === 'grp/menu.tga'));
+    const response = await get('grp/menu.tga', { headers: { Range: 'bytes=1-2' } });
+    assert.equal(response.status, 206);
+    assert.equal(await response.text(), 'en');
+    assert.equal((await get('grp/private.dat')).status, 404);
 });

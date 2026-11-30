@@ -1,0 +1,97 @@
+# 本篇共享 AOT 浏览器宿主
+
+本篇的浏览器目标是 `wa2-game`。玩家点击“启动游戏”后，页面加载 WebAssembly。应用线程调用 Windows、Android 共用的 `wa2::host::run`，执行同一批生成的 C++ 函数和初始数据。网页主线程持有 SDL 画布与 WebGL 2 上下文，按应用线程的交换请求提交画面。Web 平台还负责窗口、输入、音频设备、资源访问与存档。Special Contents 使用独立程序入口，此目标目前接入本篇。[浏览器入口](../hosts/web-game/main.cpp) · [共享启动入口](../hosts/shared/startup.cpp)
+
+## 在本机使用
+
+准备已构建的 `build/web-game/site/` 和本篇资源副本。保留根目录与 `IC/` 下的 PAK。汉化版的 `grp/*.tga` 或 `IC/grp/*.tga` 散装图片也可放在副本的对应路径，所选语言须有配套脚本和字体。以下命令使用 `build/web-local-paks/`，仅监听本机回环地址。
+
+```sh
+node scripts/serve_web_pak.mjs build/web-game/site 8081 build/web-local-paks --game
+```
+
+打开服务打印的游戏地址，选择语言，点击“启动游戏”。首次访问需要下载当前版本的游戏 WASM、初始化运行时，并取得游戏启动时实际读取的资源区间。清单、网络条件、设备编译时间和已缓存的区间都会影响首次等待时间。服务器启动时会顺序校验本地副本，较大的目录需要更多准备时间。[资源及语言配置](LANGUAGE_RESOURCES.md)
+
+浏览器需提供安全上下文、跨源隔离、WebAssembly 线程、WebGL 2、Web Audio 和 OPFS。本机可使用 `http://127.0.0.1`，远端站点使用 HTTPS。存档写入该站点自己的浏览器存储。更换源站地址或端口会进入另一个存储空间，清除站点数据会删除存档。预期的客体存档路径和各章节的目录划分由共用存档层保留。
+
+## 本地启动验收
+
+2026-11-30 在 macOS 上用 Chromium 和本篇中文资源副本验证。清单含 49 个 PAK 和 35 个散装图片，共 8,533,403,369 字节。从进入共享游戏代码开始计时，只计成功读取的资源正文。游戏 WASM 与页面的传输、编译时间单独排除。
+
+| 冷缓存阶段 | 进入游戏代码后 | 累计下载资源 | 累计 HTTP Range 请求 |
+| --- | ---: | ---: | ---: |
+| 首次提交画面 | 0.71 秒 | 18,754 字节 | 6 |
+| 第 120 帧 | 5.20 秒 | 9,640,143 字节 | 81 |
+| 第 1,800 帧 | 41.68 秒 | 18,189,687 字节 | 320 |
+
+游戏经过片头，随后读取了标题图片 `grp/T0100.tga`、`grp/T0200.tga` 和背景音乐。320 个资源响应全部返回 HTTP 206。由于复用原游戏的读取逻辑，有些文件会按其用途读完，例如这次启动中完整读了 6,779,747 字节的 `fon.pak`。另一次测试在同一浏览器存储中重新打开页面，首帧和第 120 帧的累计资源网络请求均为零。章节操作、结局和其他浏览器仍需另行验收。
+
+复核冷、热启动时，先运行上面的本地游戏服务并准备 `playwright-core` 和 Chromium，然后执行 `node tests/web_game_startup.mjs`。可用 `CHROME_BIN` 指定 Chromium 路径。此检查会启动两次真实浏览器版，观测日志和提交帧数。
+
+## 资源如何到达游戏
+
+| 读取路径 | 浏览器宿主行为 |
+| --- | --- |
+| 游戏模块 | 共享游戏和 SDL 窗口在应用 pthread 运行。网页主线程持有 WebGL 2 上下文并呈现画面，首次提交帧后页面更新状态。 |
+| 只读资源 `/wa2` | WasmFS 把清单中的文件暴露为普通的可定位描述符。页面异步提供请求区间，调用文件 API 的线程等待结果。共享游戏代码继续使用原有的目录、文件指针和解压逻辑。 |
+| 封包与媒体 | 游戏从 PAK 目录取得成员偏移，按需读取内容。压缩成员按原格式解压。媒体探测、寻址、解码沿用项目的 FFmpeg、音频和呈现路径。 |
+| 网络与缓存 | 清单固定每个对象的路径、大小和强 ETag。读取器核对 HTTP 206、Content-Range、对象长度、ETag 和实际正文字节。内存或 OPFS 已覆盖请求区间时可直接复用。 |
+| 可写数据 `/saves/wa2-main` | WasmFS 的 OPFS 后端承载本篇存档与配置，并通过共用的可写文件适配层处理。 |
+
+使用 R2 或其他对象存储时，将清单地址填入启动页。可用 `?manifest=` 预填，参数值应做 URL 编码。站点提供 `Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Embedder-Policy: require-corp`，WASM 返回 `application/wasm`。若资源跨源，源站还须允许游戏域名跨源读取并向浏览器暴露 `Content-Range` 和 `ETag`。对象以原始 PAK 字节提供，避免透明重压缩改变偏移。清单示例、R2 配置和独立范围验证见[浏览器资源说明](WEB_PAK.md)。
+
+## 构建游戏目标
+
+下面是 POSIX shell 命令。需要 Emscripten SDK、CMake、Ninja、GNU Make、Python 3 和 Node.js。本次宿主开发使用 Emscripten 6.0.5。先在工作树中准备该版本的私有共享游戏输入，再在仓库根目录执行。
+
+```sh
+export EMCC_CORES=1 BINARYEN_CORES=1 CMAKE_BUILD_PARALLEL_LEVEL=1
+nice -n 10 python3 scripts/build_web_media.py
+nice -n 10 emcmake cmake -S hosts/web-game -B build/web-game -G Ninja -DCMAKE_BUILD_TYPE=Release
+nice -n 10 cmake --build build/web-game --target wa2-game --parallel 1
+```
+
+输出目录是 `build/web-game/site/`。其中 `wa2-game.mjs` 是加载器，`wa2-game.wasm` 包含共享游戏函数和初始数据。授权决定这些产物和游戏资源可向谁提供。[项目许可范围](../NOTICE.md)
+
+### 从授权输入重建共享代码
+
+现有宿主使用本篇 SHA-256 `246a263b965147a274fa59cdd7a72f6be10ba063d8cf4e61e74baefb56f29327`。公开仓库包含生成器、手写运行时、平台适配和校验规则。构建还需要 `generated/shared-aot`、`generated/static-data`、`generated/codepages` 和 `generated/graphics-abi` 中的配套文件。已有受权生成树可以直接复用，配置阶段会列出缺失的关键输入。
+
+要从头恢复，静态分析使用本地授权副本。持有对应修订的 Main 重链接材料时，可先用恢复脚本从 0.2.128 整合重链接包中取出本篇镜像并核对 SHA。以下示例将副本存放在忽略的 `build/web-inputs/release/`。
+
+```sh
+python3 scripts/analysis/restore_release_image.py /path/to/WA2-0.2.128-special-aot-relink.zip \
+  --output build/web-inputs/release/WA2_chs.exe
+```
+
+1. 准备 WinRecomp 所用的 Zydis 提交 `a2278f1d254e492f6a6b39f6cb5d1f5d515659dc` 和 Zycore 提交 `0b2432ced0884fd152b471d97ecf0258ff4d859f`。将其目录传给下列 CMake 命令以构建静态分析工具和已解码操作数发射器。[工具依赖与固定版本](../tools/WindowsRecompTool-main/NOTICE.md)
+
+```sh
+nice -n 10 cmake -S scripts/analysis/winrecomp -B build/web-winrecomp -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DWA2_ZYDIS_SOURCE=/path/to/zydis -DZYAN_ZYCORE_PATH=/path/to/zycore
+nice -n 10 cmake --build build/web-winrecomp --parallel 1 --target winrecomp emit_cached_operands
+nice -n 10 python3 scripts/generate_project.py --tool build/web-winrecomp/winrecomp \
+  --input build/web-inputs/release/WA2_chs.exe
+nice -n 10 python3 scripts/prepare_static_data.py --image-copy build/web-inputs/release/WA2_chs.exe --chunks-only
+```
+
+2. 使用 Ghidra 12.1.4、JDK 21，以及与本机匹配的 Ghidra 原生 decompiler 恢复函数记录和指令列表。恢复脚本写入 `build/source-analysis/functions-typed/` 和 `build/cached-listing/`。随后校验回调、生成所有 AOT 宿主共用的函数，并建立初始数据与派生的渲染、语言、进度、文字单元。
+
+```sh
+nice -n 10 python3 scripts/analysis/prepare_web_listing.py \
+  --image build/web-inputs/release/WA2_chs.exe --ghidra /path/to/ghidra_12.1.4_PUBLIC --jdk /path/to/jdk21
+nice -n 10 python3 scripts/recover_cached_callbacks.py --emitter build/web-winrecomp/emit_cached_operands
+nice -n 10 python3 scripts/generate_shared_aot.py
+nice -n 10 python3 scripts/prepare_static_data.py --image-copy build/web-inputs/release/WA2_chs.exe
+nice -n 10 python3 scripts/prepare_shared_text_flow.py
+```
+
+3. 准备共用代码页、Windows NLS 快照和图形 ABI 声明。NLS 恢复脚本接收本篇重链接包中的 `android/archives/libwa2_function_process.a` 及同一包的 `manifest.json`，并核对库的哈希。图形声明使用项目支持的 MinGW 头文件；非 Windows 主机上的 Clang 从静态对象的常量取值。
+
+```sh
+nice -n 10 python3 scripts/generate_codepages.py
+nice -n 10 python3 scripts/recover_web_nls.py /path/to/libwa2_function_process.a /path/to/manifest.json
+nice -n 10 python3 scripts/generate_graphics_abi.py --sdk /path/to/any-windows-any --clang /path/to/clang
+```
+
+本次共享代码恢复得到 139,987 条有对应初级 C++ 的指令，回调核验包含 96,614 次现有 C++ 指令体对照。最终 AOT 接纳 1,750 个函数、122,950 个指令位置，另有 181 个候选函数处于延后状态。未知目标按共用运行时的规则报告。章节、结局及设备上的完整流程仍需单独验收。

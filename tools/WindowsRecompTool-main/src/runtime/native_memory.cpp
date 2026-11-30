@@ -1,4 +1,20 @@
 #include "winrecomp/native_memory.hpp"
+#if defined(__wasm__) || SIZE_MAX <= UINT32_MAX
+#include <exception>
+namespace wr {
+// Wasm has no independent OS virtual address reservation. A 32-bit native
+// host cannot represent a 4 GiB reservation plus its guard either. Both use
+// Memory's checked page storage. No caller can construct an arena directly.
+std::unique_ptr<NativeMemoryArena> NativeMemoryArena::create() noexcept {return {};}
+NativeMemoryArena::~NativeMemoryArena()=default;
+std::uint8_t* NativeMemoryArena::commit(std::uint32_t,unsigned){std::terminate();}
+std::uint8_t* NativeMemoryArena::commit_range(std::uint32_t,std::size_t,unsigned){std::terminate();}
+void NativeMemoryArena::decommit(std::uint32_t) noexcept {std::terminate();}
+void NativeMemoryArena::decommit_range(std::uint32_t,std::size_t) noexcept {std::terminate();}
+void NativeMemoryArena::protect(std::uint32_t,unsigned){std::terminate();}
+void NativeMemoryArena::initialize(std::uint32_t,std::size_t,std::span<const std::uint8_t>,unsigned){std::terminate();}
+}
+#else
 #include <cstring>
 #include <new>
 #include <stdexcept>
@@ -90,3 +106,4 @@ void NativeMemoryArena::initialize(std::uint32_t page,std::size_t offset,std::sp
     if(!(permissions&2))protect(page,permissions);
 }
 }
+#endif

@@ -20,8 +20,14 @@
   patch ZIP and its SHA-bound WA2_Special_en.exe. Its identical code must reuse
   the existing Special static sources; localized image data are shared by hosts.
   The Main executable restriction and game-launch prohibition still apply.
+- On 2026-11-30 the user authorized static analysis of a local copy of Main
+  to recover the shared AOT inputs for the browser build. Use the existing
+  SHA-bound Main profile for generation. Keep all original game files private.
 - Do not monitor/read/capture the screen or operate game UI. Do not launch the
   game, an emulator or a Windows FPS/pressure test. Memory-only checks are allowed.
+- On 2026-11-30 the user authorized automatic startup of the browser port
+  for validation through game logs and frame counters. Screen access and
+  operating in-game controls remain outside this exception.
 - Builds run below normal priority, hidden, with one job; no concurrent heavy
   builds or tests. Keep original PAK resources external, in the user-selected
   Android folder. Its name is unrestricted (updated 2026-11-08).

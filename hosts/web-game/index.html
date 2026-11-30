@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WHITE ALBUM2 本篇</title>
+  <link rel="stylesheet" href="./game.css">
+  <script type="module" src="./game.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>WHITE ALBUM2 <small>本篇</small></h1>
+    <form id="launcher">
+      <fieldset id="settings">
+        <label for="manifest">PAK 资源清单</label>
+        <input id="manifest" value="/local/manifest.json" required spellcheck="false">
+        <label for="language">游戏语言</label>
+        <select id="language">
+          <option value="zh-CN">简体中文</option>
+          <option value="ja-JP">日本語</option>
+          <option value="en-US">English</option>
+          <option value="uk-UA">Українська</option>
+        </select>
+        <button type="submit">启动游戏</button>
+      </fieldset>
+    </form>
+    <p id="status" role="status">启动后按需读取资源，存档保存在此浏览器中。</p>
+    <section id="stage" aria-label="游戏" hidden>
+      <canvas id="canvas" width="1280" height="720" aria-label="游戏画面" tabindex="0"></canvas>
+      <div id="wa2-widgets"></div>
+    </section>
+    <button type="button" id="restart" hidden>返回启动页</button>
+  </main>
+</body>
+</html>

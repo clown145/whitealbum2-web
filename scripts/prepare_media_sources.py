@@ -11,18 +11,29 @@ from verify_ffmpeg_release import verify
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def main():
-    if os.name=='nt':ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),0x4000)
+def prepare_ffmpeg():
     cache=ROOT/'tools/downloads';cache.mkdir(parents=True,exist_ok=True)
     base='https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz';archive=cache/'ffmpeg-9.0.2.tar.xz'
     download(base,archive);download(base+'.asc',cache/'ffmpeg-9.0.2.tar.xz.asc')
     download('https://ffmpeg.org/ffmpeg-devel.asc',cache/'ffmpeg-devel.asc')
     fingerprint=verify(archive,(cache/'ffmpeg-devel.asc').read_bytes(),(cache/'ffmpeg-9.0.2.tar.xz.asc').read_bytes())
     destination=ROOT/'tools/ffmpeg-9.0.2';stamp=destination/'.wa2-source.json'
+    archive_hash=digest(archive)
+    provenance=dict(url=base,sha256=archive_hash,signer_fingerprint=fingerprint)
     if not stamp.is_file():
         with tarfile.open(archive) as source:source.extractall(ROOT/'tools',filter='data')
         if not (destination/'configure').is_file():raise ValueError('FFmpeg configure script is missing')
-        stamp.write_text(json.dumps(dict(url=base,sha256=digest(archive),signer_fingerprint=fingerprint),indent=2)+'\n')
+        stamp.write_text(json.dumps(provenance,indent=2)+'\n')
+    elif json.loads(stamp.read_text())!=provenance or not (destination/'configure').is_file():
+        raise ValueError('Cached FFmpeg source does not match the verified release')
+    return destination,dict(ffmpeg_version='9.0.2',ffmpeg_official_url=base,ffmpeg_archive_sha256=archive_hash,
+        detached_signature_verified=True,signer_fingerprint=fingerprint)
+
+
+def main():
+    if os.name=='nt':ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),0x4000)
+    _,ffmpeg_proof=prepare_ffmpeg()
+    cache=ROOT/'tools/downloads'
     url='https://mirror.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst'
     checksum='af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d'
     package=cache/'make-4.4.1-3-x86_64.pkg.tar.zst';download(url,package,checksum=checksum)
@@ -42,8 +53,7 @@ def main():
         with target.open('wb') as output:subprocess.run(['C:/Windows/system32/tar.exe','-xOf',str(utilities),'usr/bin/'+name+'.exe'],
             cwd=ROOT,stdout=output,check=True,timeout=20,creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS|subprocess.CREATE_NO_WINDOW)
         if target.stat().st_size<32768 or target.read_bytes()[:2]!=b'MZ':raise ValueError('Invalid build utility')
-    proof=dict(schema='wa2.media-sources.v1',ffmpeg_version='9.0.2',ffmpeg_official_url=base,ffmpeg_archive_sha256=digest(archive),
-        detached_signature_verified=True,signer_fingerprint=fingerprint,make_official_url=url,make_archive_sha256=checksum,
+    proof=dict(schema='wa2.media-sources.v1',**ffmpeg_proof,make_official_url=url,make_archive_sha256=checksum,
         make_executable_sha256=digest(make),coreutils_official_url=utilities_url,coreutils_archive_sha256=utilities_sha,
         external_game_project_used=False,screen_access=False,apk_created=False)
     (ROOT/'logs/media-sources.json').write_text(json.dumps(proof,indent=2)+'\n')

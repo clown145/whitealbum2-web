@@ -19,6 +19,7 @@ bool argument(const wr::Cpu& s,unsigned index,double& value,bool exact=true,std:
     value=std::bit_cast<double>(bits);return true;
 }
 bool admitted(const wr::Cpu& s,unsigned count){
+    if constexpr(!wa2::math::ScalarResult::reports_exceptions)return false;
 #if WA2_AOT_DIAGNOSTICS
     if(!native_math_ports_enabled)return false;
 #endif
@@ -30,7 +31,7 @@ bool admitted(const wr::Cpu& s,unsigned count){
 void commit(wr::Cpu& s,wr::Memory& memory,wa2::math::ScalarResult result,unsigned count){
     const auto returning=memory.load(s.r[wr::ESP],32);
     fp::Environment environment{s.fp.get16(0),s.fp.get16(2)};
-    const auto value=fp::from_binary(std::bit_cast<std::uint64_t>(result.value),64,environment);environment.raise(result.exceptions);
+    const auto value=fp::from_binary(std::bit_cast<std::uint64_t>(result.value),64,environment);environment.raise(result.exceptions.value());
     if(count==2){
         std::uint8_t removed[16];std::memcpy(removed,s.fp.bytes.data()+32,16);
         std::memmove(s.fp.bytes.data()+32,s.fp.bytes.data()+48,112);std::memcpy(s.fp.bytes.data()+144,removed,16);
@@ -68,7 +69,7 @@ template<auto Function> bool unary(wr::Cpu& s,wr::Memory& memory,const Trigonome
             done+=count;
         }
     }
-    auto result=Function(input);result.exceptions|=conversion;
+    auto result=Function(input);result.exceptions.value()|=conversion;
     commit(s,memory,result,1);
 #if WA2_AOT_DIAGNOSTICS
     if constexpr(Function==wa2::math::cosine_finite)++native_math_test_counts.cosine;else ++native_math_test_counts.sine;
