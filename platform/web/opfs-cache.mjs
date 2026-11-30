@@ -29,9 +29,10 @@ async function makeIndex(bytes) {
   return { index, hash: hex(await sha256(index.length ? index : bytes)) };
 }
 
-async function listRanges(directory) {
+async function listRanges(directory, signal) {
   const entries = [];
   for await (const name of directory.keys()) {
+    signal?.throwIfAborted();
     const match = filenamePattern.exec(name);
     if (!match) continue;
     const [, key, from, to, created, hash] = match;
@@ -98,15 +99,16 @@ export class OpfsRangeCache {
 
   // Return the first available intersection with [start, end). The caller
   // fetches any gap before it. Hold a lock through corrupt record removal.
-  async find(identity, start, end) {
+  async find(identity, start, end, signal) {
     const directory = await this.#directory;
     if (!directory || end <= start) return null;
     const key = await objectKey(identity);
-    return this.#locks.request(directoryName, { mode: 'exclusive' }, async () => {
-      const entries = (await listRanges(directory)).filter(entry =>
+    return this.#locks.request(directoryName, { mode: 'exclusive', ...(signal && { signal }) }, async () => {
+      const entries = (await listRanges(directory, signal)).filter(entry =>
         entry.key === key && entry.start < end && entry.end > start);
       entries.sort((a, b) => Math.max(start, a.start) - Math.max(start, b.start) || b.end - a.end);
       for (const entry of entries) {
+        signal?.throwIfAborted();
         const from = Math.max(start, entry.start);
         const bytes = await verifiedBytes(directory, entry, from, Math.min(end, entry.end));
         if (bytes) return { start: from, bytes };
@@ -116,16 +118,16 @@ export class OpfsRangeCache {
     });
   }
 
-  async put(identity, start, bytes) {
+  async put(identity, start, bytes, signal) {
     const directory = await this.#directory;
     const size = bytes.length + indexSize(bytes.length);
     if (!directory || !bytes.length || size > this.#maxBytes) return;
     const key = await objectKey(identity);
     const end = start + bytes.length;
-    await this.#locks.request(directoryName, { mode: 'exclusive' }, async () => {
+    await this.#locks.request(directoryName, { mode: 'exclusive', ...(signal && { signal }) }, async () => {
       const entries = [];
       // Another tab may have populated this interval while we fetched.
-      for (const entry of await listRanges(directory)) {
+      for (const entry of await listRanges(directory, signal)) {
         if (entry.key === key && entry.start <= start && entry.end >= end) {
           if (await verifiedBytes(directory, entry, start, end)) return;
           await directory.removeEntry(entry.name);
@@ -136,11 +138,13 @@ export class OpfsRangeCache {
       entries.sort((a, b) => a.time - b.time);
       let total = entries.reduce((sum, entry) => sum + entry.size, 0);
       for (let i = 0; i < entries.length; i++) {
+        signal?.throwIfAborted();
         if (total + size <= this.#maxBytes && entries.length - i < this.#maxEntries) break;
         await directory.removeEntry(entries[i].name);
         total -= entries[i].size;
       }
       const { index, hash } = await makeIndex(bytes);
+      signal?.throwIfAborted();
       const name = `${key}.${start}.${end}.${Date.now()}.${hash}`;
       const handle = await directory.getFileHandle(name, { create: true });
       let writer;

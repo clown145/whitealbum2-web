@@ -166,3 +166,108 @@ test('a failed movie window retries only needed bytes and preserves ETag enforce
         [16 * KiB, 32 * KiB], [32 * KiB, 48 * KiB]]);
     assert.deepEqual(store.stats(), { networkRequests: 2, networkBytes: 32 * KiB });
 });
+
+test('foreground takes ownership of a matching hint even when the scene is discarded', async () => {
+    let finish;
+    const calls = [];
+    const store = new RemotePakStore(manifest, { fetch: async (_, options) => {
+        const [start, end] = rangeRequest(options);
+        calls.push([start, end, options.priority]);
+        await new Promise(resolve => { finish = resolve; });
+        assert.equal(options.signal.aborted, false);
+        return partial(start, end);
+    } });
+    const scene = new AbortController();
+    const hint = store.readAhead(path, 8, 64, scene.signal);
+    const demand = store.read(path, 12, 4);
+    scene.abort();
+    finish();
+    assert.deepEqual(await demand, bytes.slice(12, 16));
+    await hint;
+    assert.deepEqual(calls, [[8, 72, 'low']]);
+    assert.equal(store.prefetchStats().joined, 1);
+});
+
+test('an unrelated foreground miss preempts speculation even on a single connection', async () => {
+    const order = [];
+    const store = new RemotePakStore(manifest, { maxConcurrentRequests: 1, fetch: async (_, options) => {
+        const [start, end] = rangeRequest(options);
+        if (options.priority === 'low') {
+            return new Promise((_, reject) => options.signal.addEventListener('abort', () => {
+                order.push('cancelled');
+                reject(options.signal.reason);
+            }));
+        }
+        order.push('foreground');
+        return partial(start, end);
+    } });
+    const hint = assert.rejects(store.readAhead(path, 8, 16), { name: 'AbortError' });
+    assert.deepEqual(await store.read(path, 80, 4), bytes.slice(80, 84));
+    await hint;
+    assert.deepEqual(order, ['cancelled', 'foreground']);
+});
+
+test('a failed hinted range falls back to the exact demanded interval', async () => {
+    let finish;
+    const calls = [];
+    const store = new RemotePakStore(manifest, { fetch: async (_, options) => {
+        const [start, end] = rangeRequest(options);
+        calls.push([start, end]);
+        if (options.priority === 'low') {
+            await new Promise(resolve => { finish = resolve; });
+            return new Response(null, { status: 416 });
+        }
+        return partial(start, end);
+    } });
+    const rejected = assert.rejects(store.readAhead(path, 0, 64));
+    const demand = store.read(path, 24, 4);
+    finish();
+    assert.deepEqual(await demand, bytes.slice(24, 28));
+    await rejected;
+    assert.deepEqual(calls, [[0, 64], [24, 28]]);
+});
+
+test('recently used character artwork survives speculative cache pressure within the same RAM budget', async () => {
+    const picture = { ...manifest.files[0], path: 'IC/char.pak', url: 'https://example.test/picture' };
+    const store = new RemotePakStore({ version: 1, files: [picture, ...manifest.files] }, {
+        maxCacheBytes: 32, maxCacheEntries: 4, fetch: async (_, options) => partial(...rangeRequest(options))
+    });
+    await store.read(picture.path, 8, 12);
+    for (let at = 0; at < 96; at += 16) await store.readAhead(path, at, 16);
+    const count = store.stats().networkRequests;
+    assert.deepEqual(await store.read(picture.path, 8, 12), bytes.slice(8, 20));
+    assert.equal(store.stats().networkRequests, count);
+    await store.read(path, 0, 16);
+    assert.equal(store.stats().networkRequests, count + 1);
+});
+
+test('a tiny foreground probe does not wait for a stalled half-megabyte hint', async () => {
+    const length = 512 * KiB;
+    const calls = [];
+    const file = { ...manifest.files[0], size: length };
+    const store = new RemotePakStore({ version: 1, files: [file] }, { maxConcurrentRequests: 1,
+        fetch: async (_, options) => {
+            const [start, end] = rangeRequest(options);
+            calls.push([start, end]);
+            if (options.priority === 'low') {
+                return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+            }
+            return new Response(new Uint8Array(end - start), { status: 206, headers: {
+                ETag: etag, 'Content-Range': `bytes ${start}-${end - 1}/${length}`
+            } });
+        }
+    });
+    const aborted = assert.rejects(store.readAhead(path, 0, length), { name:'AbortError' });
+    assert.deepEqual(await store.read(path, 0, 4), new Uint8Array(4));
+    await aborted;
+    assert.deepEqual(calls, [[0, length], [0, 4]]);
+});
+
+test('a speculative network timeout remains distinguishable from foreground preemption', async () => {
+    const store = new RemotePakStore(manifest, { timeoutMs: 10,
+        fetch: async (_, {signal}) => new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(new DOMException('Aborted','AbortError')));
+        })
+    });
+    await assert.rejects(store.readAhead(path, 0, 4), { name:'TimeoutError' });
+});

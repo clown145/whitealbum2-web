@@ -97,6 +97,7 @@ try {
             const monitors = await Promise.all(globalThis.wa2OutputMonitors);
             if (!monitors.length) throw new Error('Game has no Web Audio output');
             const before = stats();
+            const hintsBefore = globalThis.wa2PrefetchStats?.();
             for (const node of monitors) node.port.postMessage('start');
             let stalls = 0;
             const interval = blocked && setInterval(() => {
@@ -112,7 +113,7 @@ try {
                 node.port.onmessage = ({ data }) => { clearTimeout(timeout); resolve(data); };
                 node.port.postMessage('stop');
             })));
-            return { stalls, before, after, outputs };
+            return { stalls, before, after, outputs, hintsBefore, hintsAfter: globalThis.wa2PrefetchStats?.() };
         }, blocked);
         console.log(JSON.stringify({ phase: blocked ? 'with-main-thread-stalls' : 'normal', ...result }));
         assert.ok(result.outputs.some(output => output.nonzeroFrames > 0), 'No title music detected');

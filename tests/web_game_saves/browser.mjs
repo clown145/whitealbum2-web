@@ -23,20 +23,41 @@ try {
             page.on('console', m => { if (m.type() === 'error') console.error(m.text()); });
             await page.route('**/favicon.ico', route => route.fulfill({status: 204}));
             await page.goto(server.url + '/demo/manifest.json');
-            await page.evaluate(async phase => {
+            const story = await page.evaluate(async phase => {
                 const factory = (await import('/game-saves-check.mjs')).default;
+                const story = [];
                 await new Promise((ok, fail) => {
                     const timer = setTimeout(() => fail(new Error('AOT save check timed out in ' + phase)), 60000);
                     let passed = false;
                     factory({
                         arguments: [phase], wa2Files: [],
+                        wa2StoryPosition(pos) {
+                            if (!pos) { story.push(null); return; }
+                            const image = pos.bytes;
+                            story.push([pos.scene, pos.group, pos.offset, pos.command, pos.continuation, pos.voiceChapter,
+                                image?.length ?? 0, image ? new TextDecoder().decode(image.slice(0, 4)) : '',
+                                image?.buffer instanceof ArrayBuffer, image ? image[24] : null, pos.skin]);
+                        },
+                        wa2StoryEventCount() { return story.length; },
                         wa2ReadRange() { throw new Error('Unexpected resource read'); },
                         wa2SaveTest(problem) { if (problem) fail(new Error(problem)); else passed = true; },
                         onExit(code) { clearTimeout(timer); passed && code === 0 ? ok() : fail(new Error('Save check exited ' + code)); },
                         onAbort(reason) { clearTimeout(timer); fail(new Error(String(reason))); }
                     }).catch(fail);
                 });
+                return story;
             }, phase);
+            if (phase !== 'write') {
+                assert.deepEqual(story, [
+                    ['1001', 'ck-gal', 28, null, false, 1001, 36, 'LSCR', true, 1, 4],
+                    ['1001', 'ck-gal', 20, null, false, 1001, 0, '', false, null, 4],
+                    ['child', 'ck-gal', 28, 165, true, 1001, 36, 'LSCR', true, 165, 4],
+                    null, ['1001', 'ck-gal', 28, null, false, 1001, 36, 'LSCR', true, 1, 4],
+                    null, null
+                ]);
+                console.log(JSON.stringify({phase, storyUpdates: 6, sourceScriptBytes: 36,
+                    duplicateFrames: 0, invalidated: true, shutdownReset: true}));
+            }
             const files = await page.evaluate(async () => {
                 const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('wa2-main');
                 let bank = root;

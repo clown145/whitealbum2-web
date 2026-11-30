@@ -54,7 +54,7 @@ file(MAKE_DIRECTORY "${site}")
 foreach(asset IN ITEMS index.html game.mjs game.css)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
-foreach(asset IN ITEMS remote-pak.mjs opfs-cache.mjs browser-widgets.mjs audio-device.mjs audio-processor.mjs)
+foreach(asset IN ITEMS remote-pak.mjs opfs-cache.mjs story-prediction.mjs prefetch-assets.mjs story-prefetch.mjs browser-widgets.mjs audio-device.mjs audio-processor.mjs)
     configure_file("${root}/platform/web/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/config/release.json")
@@ -62,7 +62,8 @@ file(READ "${root}/config/release.json" release)
 string(JSON version GET "${release}" name)
 
 # The browser enters exactly the same Main program entry and function table.
-add_executable(wa2-game main.cpp "${root}/hosts/shared/startup.cpp" "${root}/platform/web/game-files.cpp")
+add_executable(wa2-game main.cpp "${root}/hosts/shared/startup.cpp"
+    "${root}/platform/web/game-files.cpp" "${root}/platform/web/story-position.cpp")
 target_compile_features(wa2-game PRIVATE cxx_std_20)
 target_compile_definitions(wa2-game PRIVATE "WA2_HOST_VERSION=\"${version}\"")
 target_include_directories(wa2-game PRIVATE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")

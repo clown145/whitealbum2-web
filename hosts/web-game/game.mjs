@@ -1,5 +1,8 @@
 import { normalizeManifest, RemotePakStore } from './remote-pak.mjs';
 import { OpfsRangeCache } from './opfs-cache.mjs';
+import { createPrefetchResolver, uiPrefetchCandidates } from './prefetch-assets.mjs';
+import { predictStory } from './story-prediction.mjs';
+import { StoryPrefetch } from './story-prefetch.mjs';
 import { createBrowserWidgets } from './browser-widgets.mjs';
 import { createWorkletOutput } from './audio-device.mjs';
 
@@ -137,11 +140,15 @@ launcher.addEventListener('submit', async event => {
     starting = true;
     try { localStorage.setItem('wa2-language', language.value); } catch { /* Optional preference. */ }
     byId('settings').disabled = true;
-    let audio, widgets, enteredFactory = false, gameError, sessionEnded = false;
+    let audio, widgets, prefetch, enteredFactory = false, gameError, sessionEnded = false;
+
+    const visibility = () => prefetch?.setVisible(!document.hidden);
 
     function finish(message) {
         if (sessionEnded) return;
         sessionEnded = true;
+        document.removeEventListener('visibilitychange', visibility);
+        prefetch?.dispose();
         status(message);
         if (audio && audio.state !== 'closed') audio.close().catch(() => {});
         widgets?.dispose();
@@ -177,6 +184,15 @@ launcher.addEventListener('submit', async event => {
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
         const store = new RemotePakStore(manifest, { persistentCache: new OpfsRangeCache(), movieReadAhead: true });
+        try {
+            const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: language.value });
+            prefetch = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);
+            globalThis.wa2PrefetchStats = () => prefetch.stats();
+            document.addEventListener('visibilitychange', visibility);
+            visibility();
+        } catch (error) {
+            console.warn('WA2 resource prediction unavailable', error);
+        }
         widgets = createBrowserWidgets(byId('wa2-widgets'));
         status('正在加载游戏 WASM…');
         enteredFactory = true;
@@ -184,6 +200,7 @@ launcher.addEventListener('submit', async event => {
             canvas, wa2Audio: output,
             arguments: ['--language', byId('language').value],
             wa2Widgets: widgets, wa2Files: files.map(({ path, size }) => ({ path, size })),
+            wa2StoryPosition: prefetch ? position => prefetch.position(position) : undefined,
             wa2ReadRange(index, offset, length) {
                 if (!Number.isSafeInteger(index) || !files[index]) throw new Error('未知资源包序号。');
                 return store.read(files[index].path, Number(offset), Number(length));
@@ -191,7 +208,8 @@ launcher.addEventListener('submit', async event => {
             wa2HostEvent(event, detail) {
                 console.info('WA2 host', event, detail, JSON.stringify(store.stats()));
                 if (event === 'enter') status('正在进入共享 AOT 游戏入口…');
-                if (event === 'frame' && detail === '1') status('');
+                if (event === 'frame' && detail === '1') { status(''); prefetch?.start(); }
+                if (event === 'movie-frame') prefetch?.movieFrame();
                 if (event === 'error') { gameError = detail; status(detail); }
             },
             onAbort(reason) { finish('游戏已中止：' + (gameError || reason)); },

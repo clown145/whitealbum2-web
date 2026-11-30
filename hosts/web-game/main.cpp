@@ -3,6 +3,7 @@
 #include "../../platform/compat/resource_mount.hpp"
 #include "../../platform/compat/save_files.hpp"
 #include "../../platform/web/game-files.hpp"
+#include "../../platform/web/story-position.hpp"
 #include "../../platform/window/native_widgets.hpp"
 #include "../../platform/window/sdl_host.hpp"
 #include <SDL.h>
@@ -42,20 +43,22 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(startup.options.data_root);
         startup.options.allow_file_write = true;
         startup.files = wa2::platform::compat::local_files(startup.options.data_root);
+        wa2::web::StoryPosition story;
         wr::Process* live_process = nullptr;
-        startup.mount_resources = [&live_process](wr::Process& process) {
+        startup.mount_resources = [&live_process, &story](wr::Process& process) {
             auto mount = wa2::platform::compat::local_resource_mount("/wa2");
             wa2::platform::compat::install_resource_mount(process, std::move(mount));
             // Shutdown hooks run in reverse order. Disarm these diagnostics
             // before the media graph restores a frame while releasing its GL view.
-            process.state().shutdown.push_back([&live_process] { live_process = nullptr; });
+            process.state().shutdown.push_back([&live_process, &story] { live_process = nullptr; story.invalidate(); });
             live_process = &process;
         };
         wa2::window::SdlHostOptions window;
         window.embedded_gl = true;
         window.widgets = wa2::window::native_widgets();
-        window.frame_submitted = [&live_process, frames = std::uint64_t{}, last_graph = std::string{}]() mutable {
+        window.frame_submitted = [&live_process, &story, frames = std::uint64_t{}, last_graph = std::string{}]() mutable {
             ++frames;
+            if (live_process) story.sample(*live_process);
             if (frames == 1 || frames == 120 || frames == 600 || frames == 1800) report("frame", std::to_string(frames).c_str());
             if ((frames == 120 || frames % 600 == 0) && live_process) {
                 const auto graph = live_process->state().reports.at("directshow")();

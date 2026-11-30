@@ -1,11 +1,13 @@
 // Invoke the shared save and restore routines with owned, synthetic state.
 // Only the test-generated script PAK is mounted. No frame, window or sound device is created.
 #include "../../platform/web/game-files.hpp"
+#include "../../platform/web/story-position.hpp"
 #include "../../platform/compat/save_files.hpp"
 #include "../../platform/compat/resource_mount.hpp"
 #include "../../recompiled/process.hpp"
 #include "../../recompiled/save_read_scope.hpp"
 #include <emscripten/em_asm.h>
+#include <emscripten/threading.h>
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -142,6 +144,63 @@ void readSlot(wr::Process& p, U32 slot, const char* name, U32 marker) {
             ram.load(vm + 0x8cac, 32) == (marker == 29 ? 28u : 20u),
             "AOT restore did not resume the selected script position");
 }
+void checkStoryPosition(wr::Process& p) {
+    // The real full restore above installed this synthetic BNR on the guest heap.
+    wa2::web::StoryPosition story;
+    auto& m = p.memory;
+    const auto vm = m.load(vmPtr, 32);
+    const auto code = m.load(vm + 0x810, 32);
+    const auto previousChapter = m.load(0x4be4cc, 32);
+    const auto previousSkin = m.load(0x4be078, 32);
+    m.store(0x4be4cc, 1001, 32);
+    m.store(0x4be078, 4, 32);
+    story.sample(p);
+    story.sample(p); // identical presentation, no new event
+    m.store(vm + 0x8cac, 20, 32);
+    story.sample(p); // backwards jump, same script image
+    Bytes record(scriptSize);
+    m.copy_out(vm, record);
+    const auto child = p.allocate_bytes(scriptSize);
+    m.copy_in(child, record);
+    put(m, child + 0xcef8, "child");
+    const auto heap = kernel(p, "GetProcessHeap", {});
+    const auto child_code = kernel(p, "HeapAlloc", {heap, 0, 36});
+    require(child_code != 0, "fixture BNR allocation failed");
+    Bytes child_bytes(36);
+    m.copy_out(code, child_bytes);
+    word(child_bytes, 20, 4); word(child_bytes, 24, 165);
+    m.copy_in(child_code, child_bytes);
+    m.store(child + 0x810, child_code, 32);
+    m.store(child + 0x8cac, 28, 32);
+    m.store(child + 0x80c, 2, 32);
+    m.store(child + 0x8b34, 1, 32);
+    m.store(child + 0x8b38, 4, 32);
+    m.store(child + 0x8b3c, 165, 32);
+    m.store(child + 0x8b44, 1, 32);
+    m.store(vm + 0xd044, child, 32);
+    story.sample(p);
+    // This address belongs to the same mapped Wasm page as the real script.
+    // Its block boundary and an aligned but out-of-range offset both fail closed.
+    m.store(child + 0x810, code + 4, 32);
+    story.sample(p);
+    m.store(child + 0x810, code, 32);
+    m.store(child + 0x8cac, 4096, 32);
+    story.sample(p);
+    m.store(vm + 0xd044, 0, 32);
+    m.store(vm + 0x8cac, 28, 32);
+    story.sample(p);
+    m.store(vmPtr, 0xfffffff0, 32);
+    story.sample(p);
+    m.store(vmPtr, vm, 32);
+    kernel(p, "HeapFree", {heap, 0, child_code});
+    m.store(0x4be4cc, previousChapter, 32);
+    m.store(0x4be078, previousSkin, 32);
+    for (unsigned attempt = 0; attempt < 200; ++attempt) {
+        if (MAIN_THREAD_EM_ASM_INT({ return Module['wa2StoryEventCount'](); }) >= 6) return;
+        emscripten_thread_sleep(10);
+    }
+    throw std::runtime_error("No complete sequence of AOT story position events");
+}
 void setting(wr::Process& p, const char* filename, const char* key, unsigned expected, bool write) {
     const auto section = p.put_string("DEFAULT"), setting = p.put_string(key), file = p.put_string(filename);
     if (write) require(kernel(p,"WritePrivateProfileStringA",{section,setting,p.put_string(std::to_string(expected)),file}) == 1,
@@ -180,6 +239,7 @@ int main(int argc, char** argv) {
         if (phase != "write") {
             readSlot(p, 17, "save_17.sav", phase == "update" ? 41 : 83);
             readSlot(p, 0xffffffffu, "save_Q.sav", 29);
+            checkStoryPosition(p);
             setting(p,"System.ini","bgm_vol",phase == "update" ? 52 : 21,false);
             setting(p,"System.ini","se_vol",37,false);
             setting(p,"D3D.ini","width",1280,false);

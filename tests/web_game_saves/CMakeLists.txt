@@ -1,4 +1,5 @@
-add_executable(game-saves-check main.cpp "${root}/platform/web/game-files.cpp")
+add_executable(game-saves-check main.cpp "${root}/platform/web/game-files.cpp"
+    "${root}/platform/web/story-position.cpp")
 target_compile_features(game-saves-check PRIVATE cxx_std_20)
 target_include_directories(game-saves-check PRIVATE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")
 set_source_files_properties("${root}/platform/web/game-files.cpp" PROPERTIES COMPILE_OPTIONS "-fno-rtti")

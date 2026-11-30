@@ -73,6 +73,12 @@ export class RemotePakStore {
   #cached = new Map();
   #pending = new Set();
   #cacheBytes = 0;
+  #recentImages = new Map();
+  #recentImageBytes = 0;
+  #foreground = 0;
+  #lastDemand = -Infinity;
+  #lastMovie = -Infinity;
+  #prefetch = { networkBytes: 0, networkRequests: 0, demandBytesFromHints: 0, joined: 0, interrupted: 0 };
   #networkBytes = 0;
   #networkRequests = 0;
   #active = 0;
@@ -107,7 +113,52 @@ export class RemotePakStore {
     return { networkBytes: this.#networkBytes, networkRequests: this.#networkRequests };
   }
 
+  prefetchStats() { return { ...this.#prefetch }; }
+
+  idleFor(quietMs, movieQuietMs = quietMs) {
+    const now = performance.now();
+    return !this.#foreground && now - this.#lastDemand >= quietMs && now - this.#lastMovie >= movieQuietMs;
+  }
+
+  // A hint and the eventual game read use the same validated intervals. A
+  // demand can take ownership of an overlapping download even if the scene
+  // which issued its hint is subsequently discarded.
   async read(path, offset, length) {
+    ++this.#foreground;
+    try {
+      if (this.#files.get(path)?.movie) this.#lastMovie = performance.now();
+      return await this.#read(path, offset, length);
+    } finally {
+      --this.#foreground;
+    }
+  }
+
+  #prioritize(path, offset, end) {
+    for (const range of this.#pending) {
+      if (!range.hint || range.claimed || range.controller.signal.aborted) continue;
+      const overlap = range.path === path ? Math.min(end, range.end) - Math.max(offset, range.start) : 0;
+      const size = range.end - range.start;
+      // A tiny header probe should not inherit an entire slow speculative read.
+      if (overlap > 0 && !(size >= 64 * 1024 && overlap <= 4096 && overlap * 8 < size)) {
+        range.claimed = true;
+        ++this.#prefetch.joined;
+        if (size >= 64 * 1024 && overlap * 4 < size) {
+          range.deadline = setTimeout(() => { range.controller.abort(); ++this.#prefetch.interrupted; }, 200);
+        }
+      } else {
+        range.controller.abort();
+        ++this.#prefetch.interrupted;
+      }
+    }
+  }
+
+  async readAhead(path, offset, length, signal, picture = false) {
+    signal?.throwIfAborted();
+    if (this.#foreground) throw new DOMException('Foreground read in progress', 'AbortError');
+    return this.#read(path, offset, length, { signal, picture });
+  }
+
+  async #read(path, offset, length, hint) {
     const file = this.#files.get(path);
     if (!file) throw new Error(`Unknown PAK path: ${path}`);
     integer(offset, 'read offset', 0, file.size);
@@ -117,7 +168,7 @@ export class RemotePakStore {
     // FFmpeg can seek while probing. Fetch a wider interval only after a
     // contiguous decoder read, and only if the interval fits the RAM cache.
     let readAhead = 0;
-    if (file.movie && length) {
+    if (!hint && file.movie && length) {
       if (file.nextMovieOffset === offset && length >= 8192 && this.#entryLimit) {
         readAhead = Math.min(256 * 1024, this.#chunkSize, this.#byteLimit);
       }
@@ -125,26 +176,34 @@ export class RemotePakStore {
     }
     let cursor = offset;
     while (cursor < end) {
+      hint?.signal?.throwIfAborted();
       // Reserve holes before awaiting I/O. Concurrent readers can join a pending
       // interval even when their requested start or end differs from its owner.
       let covering;
       let next = Math.max(end, cursor + Math.min(readAhead, file.size - cursor));
       const consider = interval => {
-        if (interval.key !== file.key || interval.end <= cursor) return;
+        if (interval.controller?.signal.aborted || interval.key !== file.key || interval.end <= cursor) return;
         if (interval.start > cursor) next = Math.min(next, interval.start);
         else if (!covering || interval.end > covering.end) covering = interval;
       };
       for (const interval of this.#cached.keys()) consider(interval);
       for (const interval of this.#pending) consider(interval);
+      if (!hint && !covering?.bytes) this.#prioritize(path, cursor, end);
+      if (covering?.controller?.signal.aborted) continue;
       if (!covering) {
-        const stop = cursor + Math.min(next - cursor, this.#chunkSize);
-        covering = this.#reserve(file, cursor, stop, stop > end);
+        if (hint && this.#foreground) throw new DOMException('Foreground read in progress', 'AbortError');
+        const limit = hint ? Math.min(this.#chunkSize, 512 * 1024) : this.#chunkSize;
+        const stop = cursor + Math.min(next - cursor, limit);
+        covering = this.#reserve(file, cursor, stop, stop > end, hint);
       }
+      if (hint?.picture) covering.picture = true;
       if (this.#cached.delete(covering)) this.#cached.set(covering, true);
       let bytes;
       try {
         bytes = covering.bytes ?? await covering.promise;
       } catch (error) {
+        // Failed speculation must never fail an overlapping foreground read.
+        if (covering.hint && !hint) continue;
         if (!covering.speculative) throw error;
         // A server may accept the needed bytes but reject the wider range.
         // Retry with exactly the caller's request, retaining ETag validation.
@@ -153,55 +212,91 @@ export class RemotePakStore {
         continue;
       }
       const stop = Math.min(end, covering.end);
+      if (!hint) {
+        if (covering.hint) this.#prefetch.demandBytesFromHints += stop - cursor;
+        if (covering.picture && this.#cached.has(covering)) this.#touchImage(covering);
+      }
       output.set(bytes.subarray(cursor - covering.start, stop - covering.start), cursor - offset);
       cursor = stop;
     }
     return output;
   }
 
-  #reserve(file, start, end, speculative) {
-    const interval = { key: file.key, start, end, speculative };
+  // Keep recently displayed backgrounds and portraits ahead of bulk menu
+  // warming. The protected portion stays inside the existing 16 MiB limit.
+  #touchImage(interval) {
+    if (this.#recentImages.delete(interval)) this.#recentImageBytes -= interval.bytes.length;
+    this.#recentImages.set(interval, true);
+    this.#recentImageBytes += interval.bytes.length;
+    while (this.#recentImageBytes > this.#byteLimit / 2 || this.#recentImages.size > Math.ceil(this.#entryLimit / 2)) {
+      const oldest = this.#recentImages.keys().next().value;
+      this.#recentImages.delete(oldest);
+      this.#recentImageBytes -= oldest.bytes.length;
+    }
+  }
+
+  #reserve(file, start, end, speculative, hint) {
+    const interval = { path: file.path, key: file.key, start, end, speculative, hint: !!hint,
+      picture: hint?.picture || /(?:^|\/)(?:(?:bak|char)\.pak$|(?:bak|char)\/)/i.test(file.path),
+      controller: hint ? new AbortController() : undefined };
+    const cancel = () => { if (!interval.claimed) interval.controller.abort(); };
+    hint?.signal?.addEventListener('abort', cancel, { once: true });
     this.#pending.add(interval);
-    interval.promise = this.#load(file, start, end)
+    interval.promise = this.#load(file, start, end, interval)
       .then(bytes => {
         if (bytes.length <= this.#byteLimit && this.#entryLimit > 0) {
           interval.bytes = bytes;
           this.#cached.set(interval, true);
           this.#cacheBytes += bytes.length;
+          if ((!hint || interval.claimed) && interval.picture) this.#touchImage(interval);
           while (this.#cacheBytes > this.#byteLimit || this.#cached.size > this.#entryLimit) {
-            const oldest = this.#cached.keys().next().value;
+            let oldest;
+            for (const candidate of this.#cached.keys()) {
+              if (!this.#recentImages.has(candidate)) { oldest = candidate; break; }
+            }
+            oldest ??= this.#cached.keys().next().value;
+            if (this.#recentImages.delete(oldest)) this.#recentImageBytes -= oldest.bytes.length;
             this.#cached.delete(oldest);
             this.#cacheBytes -= oldest.bytes.length;
           }
         }
         return bytes;
       })
-      .finally(() => { this.#pending.delete(interval); });
+      .finally(() => {
+        clearTimeout(interval.deadline);
+        hint?.signal?.removeEventListener('abort', cancel);
+        if (!hint || interval.claimed) this.#lastDemand = performance.now();
+        this.#pending.delete(interval);
+      });
     return interval;
   }
 
-  async #load(file, start, end) {
+  async #load(file, start, end, interval) {
     if (this.#active >= this.#concurrency) {
       await new Promise(resolve => this.#waiters.push(resolve));
     } else {
       this.#active++;
     }
     try {
-      if (!this.#persistent) return await this.#download(file, start, end);
+      const signal = interval.controller?.signal;
+      signal?.throwIfAborted();
+      if (!this.#persistent) return await this.#download(file, start, end, interval);
       const result = new Uint8Array(end - start);
       let cursor = start;
       while (cursor < end) {
+        signal?.throwIfAborted();
         let hit;
-        try { hit = await this.#persistent.find(file.key, cursor, end); } catch { /* Cache unavailable. */ }
+        try { hit = await this.#persistent.find(file.key, cursor, end, signal); } catch { /* Cache unavailable. */ }
         if (hit && (!Number.isSafeInteger(hit.start) || hit.start < cursor ||
             !(hit.bytes instanceof Uint8Array) || !hit.bytes.length || hit.bytes.length > end - hit.start)) {
           hit = undefined;
         }
         const stop = hit?.start ?? end;
         if (cursor < stop) {
-          const bytes = await this.#download(file, cursor, stop);
+          const bytes = await this.#download(file, cursor, stop, interval);
           result.set(bytes, cursor - start);
-          try { await this.#persistent.put(file.key, cursor, bytes); } catch { /* Quota or unsupported. */ }
+          signal?.throwIfAborted();
+          try { await this.#persistent.put(file.key, cursor, bytes, signal); } catch { /* Quota or unsupported. */ }
           cursor = stop;
         }
         if (hit) {
@@ -209,6 +304,7 @@ export class RemotePakStore {
           cursor += hit.bytes.length;
         }
       }
+      signal?.throwIfAborted();
       return result;
     } finally {
       const next = this.#waiters.shift();
@@ -217,13 +313,19 @@ export class RemotePakStore {
     }
   }
 
-  async #download(file, start, end) {
+  async #download(file, start, end, interval) {
     for (let attempt = 0; ; attempt++) {
+      const signal = interval.controller?.signal;
+      signal?.throwIfAborted();
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.#timeout);
+      const abort = () => controller.abort();
+      signal?.addEventListener('abort', abort, { once: true });
+      const timeout = new DOMException('Timed out fetching a PAK range', 'TimeoutError');
+      const timer = setTimeout(() => controller.abort(timeout), this.#timeout);
       try {
         const response = await this.#fetch(file.url, {
           headers: { Range: `bytes=${start}-${end - 1}` }, signal: controller.signal, cache: 'no-store',
+          ...(interval.hint && { priority: 'low' }),
         });
         if (response.status !== 206) {
           discard(response);
@@ -247,10 +349,16 @@ export class RemotePakStore {
         // a later successful retry contributes only its validated payload.
         this.#networkBytes += bytes.length;
         this.#networkRequests++;
+        if (interval.hint) {
+          ++this.#prefetch.networkRequests;
+          this.#prefetch.networkBytes += bytes.length;
+        }
         return bytes;
       } catch (error) {
-        if (error instanceof ProtocolError || attempt >= this.#retries) throw error;
+        if (controller.signal.reason === timeout && (interval.hint || attempt >= this.#retries)) throw timeout;
+        if (interval.hint || error instanceof ProtocolError || attempt >= this.#retries) throw error;
       } finally {
+        signal?.removeEventListener('abort', abort);
         clearTimeout(timer);
       }
       await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt));
