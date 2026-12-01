@@ -33,7 +33,7 @@ const fakeModule = `export default async function(options) {
         }
     });
     ui.parent(1);
-    ui.menu(1, ['File','View','Settings','Help'].map((text, id) => ({text, id, state:0, type:0,
+    ui.menu(1, ['画面设置(&V)','环境设置(&E)','系统(&S)','帮助(&H)'].map((text, id) => ({text, id, state:0, type:0,
         children:[{text:'Fixture command', id:41 + id, type:0, state:0, children:[]}]})));
     options.wa2HostEvent('frame','1');
 }`;
@@ -131,6 +131,15 @@ try {
     await page.locator('#menu-panel').waitFor({state:'visible'});
     await page.mouse.move(600, 300);
     await page.locator('#menu-panel').waitFor({state:'hidden'});
+    const nativeBar = (device, state) => device.evaluate(value => window.fixture.wa2HostEvent('menu-bar',value), state);
+    const desktopPanel = page.locator('#menu-panel');
+    await nativeBar(page,'show'); assert(await desktopPanel.isVisible());
+    await nativeBar(page,'hide'); assert(!await desktopPanel.isVisible());
+    await nativeBar(page,'show');
+    await page.keyboard.press('Tab');
+    assert(await page.locator('nav summary').first().evaluate(el=>el===document.activeElement));
+    await nativeBar(page,'hide'); assert(await desktopPanel.isVisible());
+    await page.keyboard.press('Escape');
     await page.evaluate(() => document.querySelector('#canvas').addEventListener('keydown', event => {
         if (event.key === 'F10') window.fixtureSkipKey = true;
     }));
@@ -147,6 +156,8 @@ try {
     assert(await page.locator('#canvas').evaluate(node => node === document.activeElement));
     await openByKeyboard();
     await page.locator('#open-settings').click();
+    await nativeBar(page,'show');
+    assert(!await desktopPanel.isVisible());
     await page.getByRole('button', {name:'No', exact:true}).click();
     assert(!await page.locator('#launch-screen').isVisible());
     await page.waitForFunction(() => document.activeElement === document.querySelector('#canvas'));
@@ -166,13 +177,34 @@ try {
 
     const touch = await pageFor({ viewport:{width:390,height:844}, deviceScaleFactor:2, hasTouch:true, isMobile:true });
     await touch.goto(url);
+    assert(await touch.locator('#touch-menu-hint').isVisible());
     await touch.locator('#launcher button').tap();
     await touch.waitForFunction(() => !!window.fixture);
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
-    const tap = touch.locator('#menu-toggle'), panel = touch.locator('#menu-panel');
-    await tap.tap(); assert(await panel.isVisible());
-    await tap.tap(); assert(!await panel.isVisible());
-    await tap.tap();
+    assert(!await touch.locator('#touch-menu-hint').isVisible());
+    const panel = touch.locator('#menu-panel'), title = panel.locator('nav > details > summary');
+    for (const width of [320,390]) {
+        await touch.setViewportSize({width,height:844});
+        assert(await touch.locator('#menu-toggle').evaluate(el => getComputedStyle(el).opacity === '0'));
+        for (let i=0; i<4; ++i) {
+            await touch.touchscreen.tap(Math.round(width/2),3);
+            const positions = await title.evaluateAll(titles => titles.map(el => {
+                const box=el.getBoundingClientRect(), text=document.createRange();
+                text.selectNodeContents(el);
+                return {y:box.y, right:box.right, h:box.height, lines:text.getClientRects().length,
+                    target:el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))};
+            }));
+            assert.equal(positions.length,4);
+            assert(positions.every(p=>p.y===positions[0].y && p.right<=width && p.h>=44 && p.lines===1 && p.target), JSON.stringify(positions));
+            await title.nth(i).tap();
+            await panel.locator('nav > details[open] button').tap();
+            assert.equal(await touch.evaluate(() => window.lastCommand),41+i);
+            assert(!await panel.isVisible());
+        }
+    }
+    await touch.touchscreen.tap(150,3);
+    await nativeBar(touch,'show'); await nativeBar(touch,'hide');
+    assert(await panel.isVisible());
     // Create a modeless game dialog and deliberately overlay it on the menu.
     const dialogOnTop = await touch.evaluate(() => {
         window.fixture.wa2Widgets.create(7,{token:7,title:'Fixture',width:100,height:50,visible:true,controls:[]});
@@ -182,6 +214,12 @@ try {
     });
     assert(dialogOnTop);
     await touch.evaluate(() => window.fixture.wa2Widgets.destroy(7));
+    await touch.touchscreen.tap(120,440);
+    assert(!await panel.isVisible());
+    await nativeBar(touch,'show');
+    await title.first().tap();
+    await nativeBar(touch,'hide');
+    assert(await panel.locator('nav > details[open]').isVisible());
     await touch.touchscreen.tap(120,440);
     assert(!await panel.isVisible());
     await checkMobilePlay(touch);

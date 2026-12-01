@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
         };
         wa2::window::SdlHostOptions window;
         window.embedded_gl = true;
+        window.menu_overlay = [](bool shown) { report("menu-bar", shown ? "show" : "hide"); };
         window.widgets = wa2::window::native_widgets();
         window.frame_submitted = [&live_process, &story, frames = std::uint64_t{}, last_graph = std::string{}]() mutable {
             ++frames;

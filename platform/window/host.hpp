@@ -61,6 +61,7 @@ public:
     virtual void create_dialog(const DialogState&)=0;
     virtual void update_dialog(const DialogState&)=0;
     virtual void menu(std::uint32_t,const MenuTemplate&)=0;
+    virtual bool has_menu_overlay() const { return false; }
     virtual void menu_command(std::uint32_t,std::uint32_t) {}
 };
 }

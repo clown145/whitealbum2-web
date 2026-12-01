@@ -57,6 +57,18 @@ class SdlHost final:public Host {
            SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1) || SDL_GL_SetAttribute(SDL_GL_RED_SIZE,8) || SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,8) || SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,8))throw std::runtime_error(SDL_GetError());
     }
     bool accept(std::uint32_t target)const{return !target || target==sdl_id;}
+    bool is_menu_popup(std::uint32_t target) const {
+        if(!options.menu_overlay || !popups.contains(target))return false;
+        const auto& popup=popups.get(target);
+        return popup.parent==id && popup.title==u"menuWnd";
+    }
+    void show_menu_popup(std::uint32_t target,bool shown){
+        auto& style=popups.get(target).style;
+        constexpr std::uint32_t visible_style=0x10000000;
+        if(bool(style&visible_style)==shown)return;
+        style=shown?(style|visible_style):(style&~visible_style);
+        options.menu_overlay(shown);
+    }
     std::array<std::uint32_t,2> source_extent()const{return {std::uint32_t(std::max(0,spec.bounds.width)),std::uint32_t(std::max(0,spec.bounds.height))};}
     PointerCoordinates pointer_coordinates()const{PointerCoordinates value;if(!window)return value;SDL_GetWindowSize(window,&value.window_width,&value.window_height);SDL_GL_GetDrawableSize(window,&value.drawable_width,&value.drawable_height);
         return PointerCoordinates::from_client(value.window_width,value.window_height,value.drawable_width,value.drawable_height,
@@ -121,15 +133,17 @@ public:
         window=SDL_CreateWindow(utf8(value.title).c_str(),value.bounds.x<0?SDL_WINDOWPOS_CENTERED:value.bounds.x,value.bounds.y<0?SDL_WINDOWPOS_CENTERED:value.bounds.y,value.bounds.width,value.bounds.height,flags);
         if(!window)throw std::runtime_error(SDL_GetError());sdl_id=SDL_GetWindowID(window);options.widgets->parent(window,id);SDL_StartTextInput();}
     void destroy(std::uint32_t target)override{enter();event_pump.reset();if(const auto found=dialogs.find(target);found!=dialogs.end()){options.widgets->destroy(target);dialogs.erase(found);return;}
-        if(popups.contains(target)){popups.destroy(target);return;}
+        if(popups.contains(target)){if(is_menu_popup(target))show_menu_popup(target,false);popups.destroy(target);return;}
         if(target!=id || !window)throw std::runtime_error("unknown SDL window");SDL_StopTextInput();SDL_HideWindow(window);retired_windows.push_back(window);popups.clear();window=nullptr;render_extent={};id=sdl_id=0;}
-    void show(std::uint32_t target,bool visible)override{enter();if(dialogs.contains(target)){dialogs.at(target).visible=visible;options.widgets->show(target,visible);return;}if(popups.contains(target)){popups.show(target,visible);return;}if(target!=id || !window)throw std::runtime_error("unknown SDL window");if(visible)SDL_ShowWindow(window);else SDL_HideWindow(window);}
+    void show(std::uint32_t target,bool visible)override{enter();if(dialogs.contains(target)){dialogs.at(target).visible=visible;options.widgets->show(target,visible);return;}if(is_menu_popup(target)){show_menu_popup(target,visible);return;}if(popups.contains(target)){popups.show(target,visible);return;}if(target!=id || !window)throw std::runtime_error("unknown SDL window");if(visible)SDL_ShowWindow(window);else SDL_HideWindow(window);}
     void title(std::uint32_t target,std::u16string_view title)override{enter();if(dialogs.contains(target)){options.widgets->title(target,title);return;}if(popups.contains(target)){popups.get(target).title=title;return;}if(target!=id || !window)throw std::runtime_error("unknown SDL window");spec.title=title;SDL_SetWindowTitle(window,utf8(title).c_str());}
-    void position(std::uint32_t target,const Bounds& bounds,std::uint32_t flags)override{enter();if(popups.contains(target)){popups.position(target,bounds,flags);return;}if(target!=id || !window)throw std::runtime_error("positioning an unknown main window");spec.bounds=bounds;if(options.mobile)return;if(!(flags&2))SDL_SetWindowPosition(window,bounds.x,bounds.y);if(!(flags&1))SDL_SetWindowSize(window,bounds.width,bounds.height);if(flags&0x40)SDL_ShowWindow(window);if(flags&0x80)SDL_HideWindow(window);}
+    void position(std::uint32_t target,const Bounds& bounds,std::uint32_t flags)override{enter();if(popups.contains(target)){
+        if(is_menu_popup(target) && (flags&0xc0)){show_menu_popup(target,(flags&0x80)==0);flags&=~0xc0u;}
+        popups.position(target,bounds,flags);return;}if(target!=id || !window)throw std::runtime_error("positioning an unknown main window");spec.bounds=bounds;if(options.mobile)return;if(!(flags&2))SDL_SetWindowPosition(window,bounds.x,bounds.y);if(!(flags&1))SDL_SetWindowSize(window,bounds.width,bounds.height);if(flags&0x40)SDL_ShowWindow(window);if(flags&0x80)SDL_HideWindow(window);}
     Bounds client(std::uint32_t target)const override{enter();if(dialogs.contains(target)){const auto& bounds=dialogs.at(target).definition.bounds;return {0,0,bounds[2]*2,bounds[3]*2};}if(popups.contains(target)){const auto& b=popups.get(target).bounds;return {0,0,b.width,b.height};}if(target!=id || !window)throw std::runtime_error("unknown SDL client");const auto extent=source_extent();return {0,0,int(extent[0]),int(extent[1])};}
     Bounds desktop()const override{enter();if(!initialized)const_cast<SdlHost*>(this)->initialize();SDL_DisplayMode mode{};if(SDL_GetCurrentDisplayMode(0,&mode))throw std::runtime_error(SDL_GetError());return {0,0,mode.w,mode.h};}
     std::optional<std::int32_t> system_metric(std::int32_t index)const override{enter();if(!initialized)const_cast<SdlHost*>(this)->initialize();if(const auto native=options.widgets->system_metric(index))return native;return Host::system_metric(index);}
-    bool visible(std::uint32_t target)const override{enter();if(dialogs.contains(target))return dialogs.at(target).visible;if(popups.contains(target))return false;return target==id && window && (SDL_GetWindowFlags(window)&SDL_WINDOW_SHOWN);}
+    bool visible(std::uint32_t target)const override{enter();if(dialogs.contains(target))return dialogs.at(target).visible;if(is_menu_popup(target))return (popups.get(target).style&0x10000000)!=0;if(popups.contains(target))return false;return target==id && window && (SDL_GetWindowFlags(window)&SDL_WINDOW_SHOWN);}
     bool focused(std::uint32_t target)const override{enter();return target==id && window && has_focus;}
     void focus(std::uint32_t target)override{enter();if(target==id && window){SDL_RaiseWindow(window);return;}options.widgets->focus(target);}
     std::array<std::int32_t,2> cursor()const override{enter();if(window && !finger && SDL_GetMouseFocus()==window){int x=0,y=0;SDL_GetMouseState(&x,&y);const auto geometry=pointer_coordinates();if(const auto point=geometry.source(x,y)){last_input={0,false,{double(x),double(y)},*point,geometry};return *point;}}return mouse;}
@@ -157,6 +171,7 @@ public:
     void create_dialog(const DialogState& value)override{enter();dialogs.emplace(value.token,value);options.widgets->create(value);}
     void update_dialog(const DialogState& value)override{enter();dialogs.at(value.token)=value;options.widgets->update(value);}
     void menu_command(std::uint32_t target,std::uint32_t command)override{if(target==id && window)options.widgets->menu_command(target,command);}
+    bool has_menu_overlay() const override {return bool(options.menu_overlay);}
     void menu(std::uint32_t target,const MenuTemplate& value)override{enter();if(popups.contains(target))return;options.widgets->menu(target,value);}
 };
 }

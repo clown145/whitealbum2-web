@@ -16,7 +16,8 @@ public:
     unsigned frames{},menus{};U32 focus_id{};std::array<std::int32_t,2> mouse{};int cursor_count{};
     w::MenuTemplate last_menu;
     std::array<std::uint16_t,256> keys{};
-    w::HiddenPopups popups;bool native_metrics{true};
+    w::HiddenPopups popups;bool native_metrics{true},menu_overlay{};
+    bool has_menu_overlay()const override{return menu_overlay;}
     SDL_Window* acquire(U32,U32,U32,bool) override{throw std::runtime_error("memory host cannot create a graphics device");}
     bool embedded_gl()const noexcept override{return false;}void frame_submitted()override{++frames;}
     void create(const w::WindowSpec& s)override{CHECK(!windows.contains(s.token));if(!windows.empty()){popups.create(s,windows.begin()->first);return;}windows.emplace(s.token,s);}
@@ -169,6 +170,18 @@ int main(int argc,char** argv){try{
     CHECK(call("PeekMessageA",{work,window,0x111,0x111,1})==1 && call("DispatchMessageA",{work})==0 && commands==1);
     CHECK(call("PeekMessageA",{work,window,0x111,0x111,1})==0);
     const auto menu=call("LoadMenuA",{p.image_base,104});CHECK(menu && call("SetMenu",{window,menu})==1 && call("GetMenu",{window})==menu && host->menus>0);
+    for(const bool overlay:{false,true}){
+        host->menu_overlay=overlay;
+        CHECK(call("SetMenu",{window,0})==1 && call("GetMenu",{window})==0);
+        CHECK(host->last_menu.items.size()==(overlay?4u:0u));
+        CHECK(call("EnableMenuItem",{menu,0,0x403})!=0xffffffffu);
+        CHECK(call("DrawMenuBar",{window})==1);
+        if(overlay)CHECK((host->last_menu.items.front().state&3)==3);
+        else CHECK(host->last_menu.items.empty());
+        CHECK(call("EnableMenuItem",{menu,0,0x400})==3);
+        CHECK(call("SetMenu",{window,menu})==1 && call("GetMenu",{window})==menu);
+        CHECK(host->last_menu.items.size()==4 && !(host->last_menu.items.front().state&3));
+    }
     CHECK(call("GetSystemMetrics",{54})==29 && call("GetSystemMetrics",{55})==27);
     CHECK(call("GetSystemMetrics",{0})==1920 && call("GetSystemMetrics",{1})==1080);
     bool rejected_metric{};try{call("GetSystemMetrics",{0x7fffffff});}catch(const wr::GuestFault& e){rejected_metric=e.kind==wr::FaultKind::unsupported;}CHECK(rejected_metric);

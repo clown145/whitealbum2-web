@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {browserWindowMenu} from '../platform/web/window-menu.mjs';
 
-function fixture({legacy = false, supported = true, active = true} = {}) {
+function fixture({legacy = false, supported = true, active = true, menuPanel = false} = {}) {
     const doc = new EventTarget(), sent = [], notices = [], prompt = [], style = new Map();
     doc.defaultView = {navigator:{userActivation:{isActive:active}}};
     doc.querySelector = () => null;
@@ -10,6 +10,8 @@ function fixture({legacy = false, supported = true, active = true} = {}) {
         remove() { const at = prompt.indexOf(this); if (at >= 0) prompt.splice(at,1); }, style:{}});
     const stage = {ownerDocument:doc, contains:() => true, append:p => prompt.push(p),
         style:{setProperty:(key,value) => style.set(key,value), removeProperty:key => style.delete(key)}};
+    if (menuPanel) stage.querySelector = selector => selector === '#menu-panel'
+        ? {append(item) { item.inMenu = true; prompt.push(item); }} : null;
     const prop = legacy ? 'webkitFullscreenElement' : 'fullscreenElement';
     let onEnter, onLeave, requests = 0, exits = 0;
     const change = (flag) => {
@@ -118,5 +120,57 @@ test('an original device mode change from fullscreen to windowed releases the br
     f.leave();
     assert.deepEqual(f.sent,[]);
     assert.equal(f.style.size,0);
+    f.menu.dispose();
+});
+test('the last original OPTIONS command wins during a pending browser transition', () => {
+    const f = fixture({legacy:true});
+    f.menu.command(40002,true);               // Actual OPTIONS → SendMessageA code.
+    f.menu.command(40061,true);
+    f.menu.initialPresentation(false);        // Late device echo from the first command.
+    f.enter();
+    assert.equal(f.exits(),1);
+    f.leave();
+    assert.deepEqual(f.sent,[]);              // Both commands already reached the guest.
+    assert.equal(f.style.get('--wa2-window-width'),'800px');
+    f.menu.dispose();
+});
+test('menu refresh preserves the guest window size without exiting fullscreen', () => {
+    const f = fixture();
+    const draw = size => f.menu.observe([{id:0,children:[
+        {id:40002,state:1}, ...[40004,40059,40061].map(id => ({id,state:id === size ? 8 : 0})),
+    ]}]);
+    draw(40004);                             // Main enables/checks independently.
+    f.menu.command(40002,true); f.enter();
+    draw(40059);                             // The guest changes its stored window size.
+    assert.equal(f.exits(),0);
+    assert.equal(f.style.size,0);
+    f.change(false);
+    assert.deepEqual(f.sent,[40059]);
+    assert.equal(f.style.get('--wa2-window-width'),'1024px');
+    f.menu.dispose();
+});
+test('OPTIONS reuses existing activation and the restored preference does not open two prompts', () => {
+    const f = fixture({active:false});
+    f.menu.initialPresentation(false);
+    assert.equal(f.prompt.length,1);
+    f.doc.defaultView.navigator.userActivation.isActive=true;
+    f.menu.command(40002,true);
+    assert.equal(f.requests(),1);
+    assert.equal(f.prompt.length,0);
+    f.enter(); f.menu.initialPresentation(false);
+    assert.deepEqual(f.sent,[]);
+    f.menu.dispose();
+});
+test('a stored fullscreen choice lives in the menu and cancellation removes it', () => {
+    const f = fixture({active:false,menuPanel:true});
+    f.menu.observe([{id:40059,state:8}]);
+    f.menu.initialPresentation(false);
+    assert.equal(f.prompt[0].inMenu,true);
+    assert.equal(f.prompt[0].className,'wa2-fullscreen-choice');
+    assert.equal(f.requests(),0);
+    f.prompt[0].buttons[1].onclick();
+    f.menu.initialPresentation(false);
+    assert.deepEqual(f.sent,[40059]);
+    assert.equal(f.prompt.length,0);
     f.menu.dispose();
 });

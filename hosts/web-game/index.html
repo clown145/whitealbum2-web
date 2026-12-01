@@ -30,6 +30,7 @@
               <p class="edition">本篇<span aria-hidden="true"> / </span>视觉小说</p>
               <h1 id="game-title" lang="en" aria-label="WHITE ALBUM2"><span>WHITE</span> <span>ALBUM<i>2</i></span></h1>
               <button type="submit" id="start-game" disabled><span class="play-symbol" aria-hidden="true"></span><span id="start-label">正在加载…</span><span class="button-arrow" aria-hidden="true">→</span></button>
+              <p id="touch-menu-hint">游玩时轻点屏幕顶边，或从顶边下滑，即可打开菜单。</p>
               <p id="launch-notice" role="status"></p>
               <div id="startup-progress" hidden>
                 <progress id="startup-meter" aria-label="准备开场资源"></progress>
@@ -51,7 +52,7 @@
       <div id="wa2-widgets">
         <button type="button" id="menu-dismiss" aria-label="关闭游戏菜单" tabindex="-1" hidden></button>
         <div id="menu-dock">
-          <button type="button" id="menu-toggle" aria-controls="menu-panel" aria-expanded="false"><span aria-hidden="true" class="menu-icon"></span>菜单</button>
+          <button type="button" id="menu-toggle" aria-controls="menu-panel" aria-expanded="false">游戏菜单</button>
           <div id="menu-panel" hidden>
             <div id="game-menus"></div>
             <button type="button" id="touch-secondary">游戏右键</button>

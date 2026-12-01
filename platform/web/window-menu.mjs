@@ -11,7 +11,8 @@ export function browserWindowMenu(stage, send, notice) {
     const supported = !!enter && !!leave && (doc.fullscreenEnabled ?? doc.webkitFullscreenEnabled) !== false;
     const listeners = new AbortController();
     let lastWindow = 40004, sized = false, wasFull = current() === stage;
-    let pending, prompt, restoreReply, initialSizeKnown = false, suppressOffer = false, guestWantsFull = false;
+    let pending, prompt, promptEvents, restoreReply, observedWindow;
+    let initialSizeKnown = false, suppressOffer = false, guestWantsFull = false;
     let lastDeviceWindowed, handledEnter = false, disposed = false;
     function layout() {
         const [width, height] = sizes.get(lastWindow);
@@ -23,20 +24,43 @@ export function browserWindowMenu(stage, send, notice) {
             stage.style.removeProperty('--wa2-window-height');
         }
     }
-    function clearPrompt() { prompt?.remove(); prompt = null; }
+    function clearPrompt() {
+        promptEvents?.abort();
+        promptEvents = undefined;
+        prompt?.remove();
+        prompt = undefined;
+    }
     function restoreWindow() { restoreReply = lastWindow; send(lastWindow); }
-    function ask() {
+    function ask(native) {
         if (prompt || disposed) return;
         prompt = doc.createElement('div');
-        prompt.className = 'wa2-window-prompt';
+        const menuPanel = stage.querySelector?.('#menu-panel');
+        prompt.className = menuPanel ? 'wa2-fullscreen-choice' : 'wa2-window-prompt';
         const accept = doc.createElement('button'), cancel = doc.createElement('button');
         accept.type = cancel.type = 'button';
         accept.textContent = '进入全屏';
         cancel.textContent = '保持窗口';
-        accept.onclick = () => { clearPrompt(); switchMode(fullscreen, true, true); };
-        cancel.onclick = () => { clearPrompt(); suppressOffer = true; restoreWindow(); };
+        const enterOnGesture = () => { clearPrompt(); switchMode(fullscreen, native, true); };
+        accept.onclick = enterOnGesture;
+        cancel.onclick = () => { clearPrompt(); suppressOffer = true; if (native) restoreWindow(); };
         prompt.append(accept, cancel);
-        stage.append(prompt);
+        (menuPanel || stage).append(prompt);
+        // The game pthread may restore a saved setting, or finish processing an
+        // OPTIONS click after the original transient activation has expired.
+        // The next real game gesture can satisfy that existing request.
+        promptEvents = new AbortController();
+        const onGameGesture = event => {
+            if (!event.isTrusted || event.target?.tagName !== 'CANVAS' || !stage.contains(event.target)) return;
+            if (event.type !== 'keydown' && (event.isPrimary === false || event.button !== 0)) return;
+            if (event.type === 'keydown' && (event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
+                ['Escape','Tab','Shift','Control','Alt','Meta'].includes(event.key))) return;
+            if (event.type === 'pointerdown' && event.pointerType !== 'mouse') return;
+            if (event.type === 'pointerup' && event.pointerType === 'mouse') return;
+            enterOnGesture();
+        };
+        for (const type of ['pointerdown','pointerup','keydown']) {
+            doc.addEventListener(type, onGameGesture, {capture:true,signal:promptEvents.signal});
+        }
     }
     function leaveOwned() {
         if (current() === stage && leave) {
@@ -54,7 +78,11 @@ export function browserWindowMenu(stage, send, notice) {
         }
         wasFull = current() === stage;
         layout();
-        if (operation.returnToWindow) { switchMode(lastWindow, true, false, true); return; }
+        if (operation.next) {
+            const {id,native,restore} = operation.next;
+            switchMode(id, native, false, restore, true);
+            return;
+        }
         if (ok) {
             if (!operation.native) {
                 if (operation.restore) restoreWindow();
@@ -80,10 +108,16 @@ export function browserWindowMenu(stage, send, notice) {
             restoreWindow();
         }
     }
-    function switchMode(id, native, fromPrompt = false, restore = false) {
-        if (disposed || pending) return;
+    function switchMode(id, native, fromPrompt = false, restore = false, deferred = false) {
+        if (disposed) return;
         const full = id === fullscreen;
-        if (full && native && prompt) return;
+        if (pending) {
+            if (full !== pending.full || id !== pending.id) pending.next = {id,native,restore};
+            else pending.next = undefined;
+            return;
+        }
+        const hasGesture = fromPrompt || doc.defaultView.navigator.userActivation?.isActive;
+        if (full && native && prompt && !hasGesture) return;
         clearPrompt();
         if (!full && !restore) {
             lastWindow = id;
@@ -99,8 +133,8 @@ export function browserWindowMenu(stage, send, notice) {
             notice('此浏览器暂不支持全屏显示。');
             return;
         }
-        if (full && native && !fromPrompt && !doc.defaultView.navigator.userActivation?.isActive) {
-            if (!suppressOffer) ask();
+        if (full && (native || deferred) && !hasGesture) {
+            if (!suppressOffer) ask(native);
             return;
         }
         const operation = {id, native, full, restore};
@@ -155,26 +189,37 @@ export function browserWindowMenu(stage, send, notice) {
         },
         enabled(id) { return id !== fullscreen || supported; },
         initialPresentation(windowed) {
+            if (lastDeviceWindowed === windowed) return;
             const returnedToWindow = windowed && lastDeviceWindowed === false;
             lastDeviceWindowed = windowed;
-            if (!windowed && !suppressOffer) { guestWantsFull = true; switchMode(fullscreen, true); }
+            if (!windowed && !suppressOffer && !pending?.next) {
+                guestWantsFull = true;
+                switchMode(fullscreen, true);
+            }
             if (returnedToWindow) {
                 guestWantsFull = false;
                 clearPrompt();
-                if (pending?.full) pending.returnToWindow = true;
-                else switchMode(lastWindow, true, false, true);
+                switchMode(lastWindow, true, false, true);
             }
         },
         observe(items) {
-            if (initialSizeKnown) return;
-            for (const item of items) {
-                if (sizes.has(item.id) && (item.state & 8)) {
-                    lastWindow = item.id;
-                    initialSizeKnown = true;
-                    sized = item.id !== 40004; // A fresh game's default fills the viewport.
-                    layout(); return;
+            // Main checks the last window size even while fullscreen. It grays
+            // the active display command separately using EnableMenuItem.
+            function checked(entries) {
+                for (const item of entries) {
+                    if (sizes.has(item.id) && (item.state & 8)) return item.id;
+                    const child = item.children && checked(item.children);
+                    if (child) return child;
                 }
-                if (item.children?.length) this.observe(item.children);
+            }
+            const id = checked(items);
+            if (!id || id === observedWindow) return;
+            observedWindow = id;
+            if (id !== lastWindow || !initialSizeKnown) {
+                sized = initialSizeKnown || id !== 40004;
+                initialSizeKnown = true;
+                lastWindow = id;
+                layout();
             }
         },
         dispose() {

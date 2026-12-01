@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict';
 
+async function swipeEdge(page, from, to) {
+    if (process.env.WEBKIT !== '1') {
+        const input = await page.context().newCDPSession(page);
+        try {
+            for (const [type, points] of [['touchStart',[from]],['touchMove',[to]],['touchEnd',[]]]) {
+                await input.send('Input.dispatchTouchEvent',{type,touchPoints:points});
+            }
+        } finally { await input.detach(); }
+        return;
+    }
+    // Playwright WebKit exposes real taps but no swipe driver. Deliver the
+    // same DOM touch sequence to its hit-tested starting target.
+    await page.evaluate(([from,to]) => {
+        const target = document.elementFromPoint(from.x,from.y);
+        for (const [type,at] of [['touchstart',from],['touchmove',to],['touchend',to]]) {
+            const finger = {identifier:1,clientX:at.x,clientY:at.y};
+            const e = new Event(type,{bubbles:true,cancelable:true});
+            Object.assign(e,{changedTouches:[finger],touches:type==='touchend'?[]:[finger]});
+            target.dispatchEvent(e);
+        }
+    }, [from,to]);
+}
+
 // Uses the layout test's synthetic host, never the game module or any game data.
 export async function checkMobilePlay(page) {
     const canvas = page.locator('#canvas'), stage = page.locator('#stage');
-    const toggle = page.locator('#menu-toggle'), hint = page.locator('#rotate-hint');
+    const edge = page.locator('#menu-toggle'), hint = page.locator('#rotate-hint');
     const insets = async (top, right, bottom, left) => stage.evaluate((el, values) => {
         ['top','right','bottom','left'].forEach((name, i) => el.style.setProperty('--safe-' + name, values[i] + 'px'));
     }, [top,right,bottom,left]);
@@ -35,9 +58,14 @@ export async function checkMobilePlay(page) {
     box = await canvas.boundingBox();
     near(box.width,369*16/9); near(box.height,369); near(box.x,47+(844-47-22-box.width)/2);
     assert(!await hint.isVisible());
-    await toggle.tap();
     const panel = page.locator('#menu-panel');
-    await page.locator('nav summary').first().tap();
+    const edgeBox = await edge.boundingBox();
+    near(edgeBox.x,47); near(edgeBox.y,0); near(edgeBox.height,10);
+    const from = {x:400,y:4};
+    await swipeEdge(page,from,{x:470,y:7});
+    assert(!await panel.isVisible());
+    await swipeEdge(page,from,{x:401,y:65});
+    assert(await panel.isVisible());
     const right = page.locator('#touch-secondary');
     await right.scrollIntoViewIfNeeded(); await right.tap();
     assert(!await panel.isVisible());
@@ -45,6 +73,11 @@ export async function checkMobilePlay(page) {
     assert.deepEqual(buttons.map(e => [e.type,e.button]),[['mousedown',2],['mouseup',2]]);
     near(buttons[0].x,.68,.01); near(buttons[0].y,.31,.01);
     assert.equal(await page.evaluate(() => window.touchTrace.length),2);
+    // Common game taps in the upper 44px still reach SDL just beneath the edge.
+    assert(await page.evaluate(() => [11,18,28,43].every(y=>document.elementFromPoint(400,y)?.id==='canvas')));
+    await page.touchscreen.tap(400,18);
+    assert(!await panel.isVisible());
+    assert.equal(await page.evaluate(() => window.touchTrace.length),4);
 
     // The SDL listener receives CSS-only size changes, including insets.
     await page.evaluate(() => { window.cssResizes=0; window.addEventListener('resize',()=>++window.cssResizes); });

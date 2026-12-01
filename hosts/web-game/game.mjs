@@ -20,9 +20,15 @@ function showStartupProgress(ready, total) {
     meter.value = ready;
     byteLabel.textContent = `${Math.floor(ready * 100 / total)}% · ${mebibytes(ready)} / ${mebibytes(total)} MiB`;
 }
+let noticeTimer;
 function status(message) {
+    clearTimeout(noticeTimer);
     byId('status').textContent = stage.hidden ? '' : message;
     byId('launch-notice').textContent = stage.hidden ? message : '';
+}
+function windowNotice(message) {
+    status(message);
+    noticeTimer = setTimeout(() => status(''), 4500);
 }
 const dock = byId('menu-dock'), panel = byId('menu-panel'), toggle = byId('menu-toggle');
 const dismiss = byId('menu-dismiss');
@@ -48,7 +54,7 @@ function cancelClose() { clearTimeout(closeTimer); closeTimer = undefined; }
 function openMenu(input) {
     cancelClose();
     menuInput = input;
-    dismiss.hidden = input !== 'touch';
+    dismiss.hidden = input !== 'touch' && !(input === 'native' && matchMedia('(hover:none), (pointer:coarse)').matches);
     panel.hidden = false;
     toggle.setAttribute('aria-expanded', 'true');
 }
@@ -72,13 +78,33 @@ document.addEventListener('pointermove', event => {
 }, { passive: true });
 dock.addEventListener('pointerenter', cancelClose);
 dock.addEventListener('pointerleave', closeAfterLeave);
+// Touch events stay on their starting element as a finger crosses the canvas.
+// Cancel the compatibility click so the same touch cannot also select a menu command.
+let edgeTouch;
+toggle.addEventListener('touchstart', event => {
+    event.preventDefault();
+    edgeTouch = event.touches.length === 1 ? event.changedTouches[0] : undefined;
+}, {passive:false});
+toggle.addEventListener('touchcancel', () => { edgeTouch = undefined; });
+toggle.addEventListener('touchend', event => {
+    event.preventDefault();
+    const start = edgeTouch;
+    edgeTouch = undefined;
+    if (!start || event.touches.length || document.querySelector('dialog[open]')) return;
+    const end = Array.from(event.changedTouches).find(touch => touch.identifier === start.identifier);
+    if (!end) return;
+    const dx = Math.abs(end.clientX - start.clientX), dy = end.clientY - start.clientY;
+    if (Math.hypot(dx, dy) <= 10 || (dy >= 22 && dx < dy)) openMenu('touch');
+}, {passive:false});
 toggle.addEventListener('click', event => {
     if (!panel.hidden) return closeMenu();
     openMenu(event.detail === 0 ? 'keyboard' : 'touch');
     if (menuInput === 'keyboard') panel.querySelector('summary,button:not(:disabled)')?.focus();
 });
 document.addEventListener('pointerdown', event => {
-    if (!panel.hidden && event.target !== dismiss && !dock.contains(event.target)) closeMenu(false);
+    if (panel.hidden) return;
+    if (menuInput === 'native' && panel.contains(event.target) && ['touch','pen'].includes(event.pointerType)) openMenu('touch');
+    else if (event.target !== dismiss && !dock.contains(event.target)) closeMenu(false);
 }, { capture: true });
 dismiss.addEventListener('click', () => closeMenu(true));
 byId('touch-secondary').addEventListener('click', () => { closeMenu(true); gameRightClick(); });
@@ -90,10 +116,15 @@ document.addEventListener('keydown', event => {
     if (stage.hidden || document.querySelector('dialog[open]')) return;
     if (event.key === 'Tab' && event.target === canvas && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
         // SDL consumes keyboard events on the canvas. Forward only the browser
-        // focus traversal key to the adjacent native menu toggle.
+        // focus traversal key to the menu.
         event.preventDefault(); event.stopPropagation();
-        closeMenu(false);
-        toggle.focus({ preventScroll: true });
+        if (!panel.hidden && menuInput === 'native') {
+            openMenu('keyboard');
+            panel.querySelector('summary,button:not(:disabled)')?.focus();
+        } else {
+            closeMenu(false);
+            toggle.focus({ preventScroll: true });
+        }
     } else if (event.key === 'Escape' && !panel.hidden) {
         event.preventDefault(); event.stopPropagation(); closeMenu(true);
     } else if (dock.contains(event.target)) menuInput = 'keyboard';
@@ -232,7 +263,7 @@ launcher.addEventListener('submit', async event => {
         } catch (error) {
             console.warn('WA2 resource prediction unavailable', error);
         }
-        widgets = createBrowserWidgets(byId('wa2-widgets'), send => browserWindowMenu(stage, send, status));
+        widgets = createBrowserWidgets(byId('wa2-widgets'), send => browserWindowMenu(stage, send, windowNotice));
         liveWidgets = widgets;
         progress.hidden = true;
         byId('launch-screen').hidden = true;
@@ -254,6 +285,10 @@ launcher.addEventListener('submit', async event => {
                 if (event === 'enter') status('正在进入共享 AOT 游戏入口…');
                 if (event === 'frame' && detail === '1') { status(''); prefetch?.start(); }
                 if (event === 'movie-frame') prefetch?.movieFrame();
+                if (event === 'menu-bar') {
+                    if (detail === 'show' && panel.hidden && !stage.hidden && !document.querySelector('dialog[open]')) openMenu('native');
+                    if (detail === 'hide' && !panel.hidden && menuInput === 'native') closeMenu();
+                }
                 if (event === 'error') { gameError = detail; status(detail); }
             },
             onAbort(reason) { finish('游戏已中止：' + (gameError || reason)); },

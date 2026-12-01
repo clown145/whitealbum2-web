@@ -19,7 +19,7 @@ struct Invalid {U32 code;};
 struct Message {U32 window,message,wparam,lparam,time;std::int32_t x,y;};
 static_assert(sizeof(Message)==28);
 struct Class {U32 atom,procedure,style,extra,instance,menu;std::string name;};
-struct Window {WindowSpec spec;U32 procedure{},user_data{},menu{},parent{},control{},dialog{};bool alive{true};std::vector<U32> extra;std::function<U32(U32,U32,U32)> system;};
+struct Window {WindowSpec spec;U32 procedure{},user_data{},menu{},display_menu{},parent{},control{},dialog{};bool alive{true};std::vector<U32> extra;std::function<U32(U32,U32,U32)> system;};
 struct Dialog {DialogState state;U32 procedure{},result{};bool ended{},modal{};std::map<U32,U32> handles;};
 struct Accelerator {std::uint16_t flags,key,command,padding;};
 struct Scratch {
@@ -97,14 +97,17 @@ class Gui final:public wr::GuiBackend {
         if(value.spec.bounds.y==std::numeric_limits<std::int32_t>::min())value.spec.bounds.y=std::max(0,(host->desktop().height-value.spec.bounds.height)/2);
         value.procedure=c.procedure;value.extra.resize((c.extra+3)/4);value.parent=a[8];value.menu=a[9];
         if(!value.menu && c.menu){const auto menu=token();menus.emplace(menu,parse_menu(resource(4,c.menu)));value.menu=menu;}
+        value.display_menu=value.menu;
         windows.emplace(id,std::move(value));host->create(windows.at(id).spec);++created;
         Scratch scratch(p);const std::array<U32,12> create{a[11],a[10],a[9],a[8],a[7],a[6],a[5],a[4],a[3],a[2],a[1],a[0]};write(p,scratch.at,create);
         if(!call(c.procedure,id,0x81,0,scratch.at)){destroy_window(id);return 0;}
         if(call(c.procedure,id,1,0,scratch.at)==0xffffffffu){destroy_window(id);return 0;}
-        if(windows.at(id).menu)present_menu(id,menus.at(windows.at(id).menu));
+        if(windows.at(id).display_menu)present_menu(id,menus.at(windows.at(id).display_menu));
         post(id,5,0,U32(windows.at(id).spec.bounds.width&65535)|(U32(windows.at(id).spec.bounds.height&65535)<<16));return id;
     }
-    void destroy_window(U32 id){auto& w=window(id);if(w.control)throw Invalid{87};call(w.procedure,id,WM_DESTROY,0,0);call(w.procedure,id,0x82,0,0);w.alive=false;host->destroy(id);++destroyed;
+    void destroy_window(U32 id){auto& w=window(id);if(w.control)throw Invalid{87};call(w.procedure,id,WM_DESTROY,0,0);call(w.procedure,id,0x82,0,0);
+        if(w.display_menu && !w.parent && host->has_menu_overlay())present_menu(id,{});
+        w.alive=false;host->destroy(id);++destroyed;
         presented_menus.erase(id);
         if(focus_window==id)focus_window=0;for(auto& [child,value]:windows)if(value.parent==id)value.alive=false;}
     U32 default_message(U32 id,U32 message,U32 wp,U32 lp){
@@ -182,7 +185,16 @@ class Gui final:public wr::GuiBackend {
         if(previous!=presented_menus.end() && previous->second==value){++menu_unchanged;return;}
         host->menu(id,value);presented_menus[id]=value;++menu_presentations;
     }
-    void refresh_menu(U32 id){for(const auto& [window_id,w]:windows)if(w.alive && w.menu==id)present_menu(window_id,menu(id));}
+    void refresh_menu(U32 id){for(const auto& [window_id,w]:windows)if(w.alive && w.display_menu==id)present_menu(window_id,menu(id));}
+    void set_menu(U32 id,U32 handle){
+        auto& w=window(id);
+        if(handle)menu(handle);
+        w.menu=handle;
+        // Main detaches its Win32 menu bar in fullscreen. An on-demand overlay
+        // still uses this live menu handle, including subsequent enable/check updates.
+        if(handle || w.parent || !host->has_menu_overlay())w.display_menu=handle;
+        present_menu(id,w.display_menu?menu(w.display_menu):MenuTemplate{});
+    }
     U32 menu_change(Args a,unsigned operation){auto& model=menu(a[0]);const bool by_position=(a[2]&0x400)!=0;
         auto* item=menu_item(model.items,a[1],by_position);if(operation<2){++menu_state_calls;if(!item)return 0xffffffffu;const auto previous=item->state;
             if(operation==0)item->state=(item->state&~3u)|(a[2]&3u);else item->state=(item->state&~8u)|(a[2]&8u);
@@ -255,8 +267,8 @@ public:
         bind("LoadCursorA",2,[&](Args a){if(a[0])unsupported("custom cursor resource");return U32(0xb0e00000|(a[1]&65535));});
         bind("LoadMenuA",2,[&](Args a){const auto id=token();menus.emplace(id,parse_menu(resource(4,a[1])));return id;});
         bind("GetMenu",1,[&](Args a){return window(a[0]).menu;});
-        bind("SetMenu",2,[&](Args a){if(a[1])menu(a[1]);window(a[0]).menu=a[1];present_menu(a[0],a[1]?menu(a[1]):MenuTemplate{});return U32(1);});
-        bind("DrawMenuBar",1,[&](Args a){const auto id=window(a[0]).menu;if(id){dirty_menus.erase(id);refresh_menu(id);}return U32(1);});
+        bind("SetMenu",2,[&](Args a){set_menu(a[0],a[1]);return U32(1);});
+        bind("DrawMenuBar",1,[&](Args a){const auto id=window(a[0]).display_menu;if(id){dirty_menus.erase(id);refresh_menu(id);}return U32(1);});
         bind("EnableMenuItem",3,[&](Args a){return menu_change(a,0);},0xffffffffu);
         bind("CheckMenuItem",3,[&](Args a){return menu_change(a,1);},0xffffffffu);
         bind("ModifyMenuA",5,[&](Args a){return menu_change(a,2);});
