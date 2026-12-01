@@ -52,10 +52,17 @@ add_subdirectory("${root}/recompiled" shared-aot EXCLUDE_FROM_ALL)
 
 set(site "${CMAKE_CURRENT_BINARY_DIR}/site")
 file(MAKE_DIRECTORY "${site}")
-foreach(rule IN ITEMS _headers .assetsignore)
-    configure_file("${root}/hosts/web-worker/${rule}" "${site}/${rule}" COPYONLY)
+configure_file("${root}/hosts/web-worker/_headers" "${site}/_headers" COPYONLY)
+set(app_assets manifest.webmanifest app-icon.svg app-icon-192.png app-icon-512.png apple-touch-icon.png)
+set(asset_rules "${root}/hosts/web-worker/.assetsignore")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${asset_rules}")
+file(READ "${asset_rules}" site_rules)
+foreach(asset IN LISTS app_assets)
+    string(APPEND site_rules "\n!${asset}")
 endforeach()
-foreach(asset IN ITEMS index.html game.mjs game.css launcher-text.mjs language-picker.mjs save-manager.mjs winter-studio.webp)
+file(CONFIGURE OUTPUT "${site}/.assetsignore" CONTENT "${site_rules}\n" @ONLY)
+foreach(asset IN ITEMS game.mjs game.css launcher-text.mjs language-picker.mjs save-manager.mjs winter-studio.webp
+        ${app_assets})
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
 foreach(asset IN ITEMS save-transfer.mjs save-zip.mjs save-lock.mjs game-language.mjs widget-labels.mjs remote-pak.mjs startup-bundles.mjs bgm-read-ahead.mjs kcap-read-ahead.mjs opfs-cache.mjs story-prediction.mjs prefetch-assets.mjs story-prefetch.mjs browser-widgets.mjs game-viewport.mjs window-menu.mjs audio-device.mjs audio-processor.mjs)
@@ -64,6 +71,7 @@ endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/config/release.json")
 file(READ "${root}/config/release.json" release)
 string(JSON version GET "${release}" name)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/index.html" "${site}/index.html" @ONLY)
 
 # The browser enters exactly the same Main program entry and function table.
 add_executable(wa2-game main.cpp "${root}/hosts/shared/startup.cpp"

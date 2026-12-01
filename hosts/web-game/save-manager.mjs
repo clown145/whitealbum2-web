@@ -13,16 +13,24 @@ export function installSaveManager(getText) {
     const actions = byId('save-actions'), review = byId('save-review'), feedback = byId('save-feedback');
     const choose = byId('choose-saves'), files = byId('save-files'), download = byId('export-saves');
     const apply = byId('apply-import'), cancel = byId('cancel-import'), paths = byId('save-paths');
-    const link = byId('backup-link');
+    const link = byId('backup-link'), dropzone = byId('save-dropzone');
     let release, transfer, root, plan, working = false;
+    let dragDepth = 0;
+
+    function clearDrag() {
+        dragDepth = 0;
+        dropzone.removeAttribute('data-dragging');
+    }
 
     function controls() {
         const disabled = working || !root;
         choose.disabled = download.disabled = apply.disabled = disabled;
         cancel.disabled = close.disabled = working;
         dialog.setAttribute('aria-busy', String(working));
+        if (disabled) clearDrag();
     }
     function clearReview() {
+        clearDrag();
         plan = undefined;
         files.value = '';
         paths.replaceChildren();
@@ -36,9 +44,10 @@ export function installSaveManager(getText) {
         }
         link.hidden = true;
     }
-    function report(key, count) {
+    function report(key, count, error = false) {
         const message = key ? getText()[key] : '';
         feedback.textContent = count === undefined ? message : message.replace('{count}', String(count));
+        feedback.toggleAttribute('data-error', error);
     }
     async function perform(task) {
         if (working) return;
@@ -49,7 +58,7 @@ export function installSaveManager(getText) {
         } catch (error) {
             const key = errorText.get(error.code) || errorText.get(error.name) || 'transferFailed';
             clearReview();
-            report(key);
+            report(key, undefined, true);
             if (error.path) feedback.append(' ', error.path);
             if (error.code === 'restore-failed') root = undefined;
             console.warn('Save transfer:', error.name, error.code);
@@ -68,7 +77,7 @@ export function installSaveManager(getText) {
         void perform(async () => {
             if (!navigator.storage?.getDirectory) throw new DOMException('', 'NotSupportedError');
             release = await acquireSaveLock('exclusive');
-            if (!release) return report('transferBusy');
+            if (!release) return report('transferBusy', undefined, true);
             transfer = await import('./save-transfer.mjs');
             const storage = await navigator.storage.getDirectory();
             await transfer.recoverSaveImport(storage);
@@ -92,9 +101,8 @@ export function installSaveManager(getText) {
     });
 
     choose.addEventListener('click', () => files.click());
-    files.addEventListener('change', () => {
-        if (!root || !files.files.length) return;
-        const selected = Array.from(files.files);
+    function reviewFiles(selected) {
+        if (working || !root || !dialog.open || actions.hidden || !selected.length) return;
         void perform(async () => {
             clearDownload();
             report('checkingSaves');
@@ -106,7 +114,10 @@ export function installSaveManager(getText) {
             for (const path of plan.paths) {
                 const item = document.createElement('li'), name = document.createElement('span'), state = document.createElement('span');
                 name.textContent = path.replace(/^Documents\/Leaf\//i, '');
-                state.textContent = existing.has(path) ? copy.existingSave : copy.newSave;
+                const replace = existing.has(path);
+                state.className = 'save-badge';
+                state.toggleAttribute('data-replace', replace);
+                state.textContent = replace ? copy.existingSave : copy.newSave;
                 item.append(name, state);
                 paths.append(item);
             }
@@ -115,6 +126,29 @@ export function installSaveManager(getText) {
             review.hidden = false;
             report('');
         }).then(() => { if (plan) cancel.focus(); });
+    }
+    files.addEventListener('change', () => reviewFiles(Array.from(files.files)));
+    const draggingFiles = event => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+    dropzone.addEventListener('dragenter', event => {
+        if (!draggingFiles(event) || choose.disabled) return;
+        event.preventDefault();
+        dragDepth++;
+        dropzone.setAttribute('data-dragging', '');
+    });
+    dropzone.addEventListener('dragleave', () => {
+        if (dragDepth && --dragDepth === 0) clearDrag();
+    });
+    dialog.addEventListener('dragover', event => {
+        if (!draggingFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = dropzone.contains(event.target) && !choose.disabled && !actions.hidden ? 'copy' : 'none';
+    });
+    dialog.addEventListener('drop', event => {
+        const dropped = Array.from(event.dataTransfer?.files ?? []);
+        clearDrag();
+        if (!dropped.length) return;
+        event.preventDefault();
+        if (dropzone.contains(event.target)) reviewFiles(dropped);
     });
     cancel.addEventListener('click', () => { clearReview(); report(''); choose.focus(); });
     apply.addEventListener('click', () => {

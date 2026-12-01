@@ -1,0 +1,11 @@
+{
+  "name": "wa2-web-styles",
+  "private": true,
+  "scripts": {
+    "build:css": "tailwindcss -i ./styles/main.css -o ./game.css --minify"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5"
+  }
+}

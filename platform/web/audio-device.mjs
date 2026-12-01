@@ -118,7 +118,7 @@ class WorkletOutput {
     }
 
     setMuted(muted) {
-        this.masterGain.gain.value = muted ? 0 : 1;
+        this.masterGain.gain.setTargetAtTime(muted ? 0 : 1, this.context.currentTime, .018);
     }
 
     open(heap, samples, read, written, fence, capacity) {

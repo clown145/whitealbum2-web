@@ -10,8 +10,11 @@ import { tmpdir } from 'node:os';
 import { checkMobilePlay } from './web_mobile_play.mjs';
 import { checkSaveManager } from './web_save_manager.mjs';
 const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
+const { name: hostVersion } = JSON.parse(await readFile('config/release.json', 'utf8'));
 const assets = new Map(Object.entries({
     '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
+    ...Object.fromEntries(['manifest.webmanifest', 'app-icon.svg', 'app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png']
+        .map(name => ['/' + name, 'hosts/web-game/' + name])),
     '/launcher-text.mjs': 'hosts/web-game/launcher-text.mjs', '/save-manager.mjs': 'hosts/web-game/save-manager.mjs',
     '/language-picker.mjs': 'hosts/web-game/language-picker.mjs',
     '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
@@ -54,7 +57,13 @@ const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
-    res.setHeader('Content-Type', path.endsWith('.mjs') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : path.endsWith('.webp') ? 'image/webp' : 'text/html; charset=utf-8');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    const mime = {
+        mjs: 'text/javascript', css: 'text/css', webp: 'image/webp', svg: 'image/svg+xml', png: 'image/png',
+        webmanifest: 'application/manifest+json', json: 'application/json',
+    };
+    res.setHeader('Content-Type', mime[path.split('.').at(-1)] ?? 'text/html; charset=utf-8');
+    if (path === '/') return res.end((await readFile(assets.get(path), 'utf8')).replace('@version@', hostVersion));
     if (assets.has(path)) return res.end(await readFile(assets.get(path)));
     if (path === '/fixture-peer') return res.end('<!doctype html><title>Storage peer</title>');
     if (titleArt.has(path)) return res.end(titleArt.get(path));
@@ -91,6 +100,78 @@ async function checkPickerBounds(page) {
     });
     assert(bounds.x >= -1 && bounds.y >= -1 && bounds.right <= bounds.width + 1 &&
         bounds.bottom <= bounds.height + 1 && bounds.rowHeight >= 44 && bounds.separated && bounds.hit, JSON.stringify(bounds));
+}
+
+async function checkLauncherBounds(page, width, height) {
+    const screen = page.locator('#launch-screen');
+    const scene = await page.locator('.title-scene').boundingBox();
+    const viewport = await page.evaluate(() => ({
+        width:innerWidth, height:innerHeight, scrollWidth:document.documentElement.scrollWidth,
+        scrollHeight:document.documentElement.scrollHeight,
+    }));
+    assert.equal(viewport.width, width);
+    assert.equal(viewport.height, height);
+    assert(viewport.scrollWidth <= width && viewport.scrollHeight <= height + 1, JSON.stringify(viewport));
+    const pageBox = await screen.boundingBox();
+    assert.deepEqual(scene, pageBox);
+    assert.equal(scene.width, width);
+    assert(Math.abs(scene.height - height) < 1);
+    const chapter = await page.locator('.edition-name').boundingBox();
+    const controls = await page.locator('.launch-controls').boundingBox();
+    assert(chapter.y + chapter.height <= controls.y + 1, JSON.stringify({width,height,chapter,controls}));
+}
+
+async function checkStartupProgress(page) {
+    let allowManifest;
+    const manifestGate = new Promise(resolve => { allowManifest = resolve; });
+    await page.route('**/assets/manifest.json', async route => {
+        await manifestGate;
+        await route.fulfill({json:{version:1, files:fixtureFiles}});
+    });
+    await page.route('**/wa2-game.mjs', route => route.fulfill({
+        contentType:'text/javascript',
+        body:`await new Promise(resolve => window.releaseRuntime = resolve);\n${fakeModule}`,
+    }));
+    await page.route('**/startup-bundles.mjs', route => route.fulfill({
+        contentType:'text/javascript',
+        body:`export async function loadStartupBundles(catalog, {onProgress}) {
+            window.openingProgress = loaded => onProgress({loaded, total:4 * 1048576});
+            await new Promise(resolve => window.releaseOpening = resolve);
+            return {status:'unavailable', reason:'index-missing', lookup() {}};
+        }`,
+    }));
+    const phase = page.locator('#startup-phase'), progress = page.getByRole('progressbar');
+    const assertPhase = async message => {
+        await phase.filter({hasText:message}).waitFor();
+        assert(await progress.isVisible());
+        assert.equal(await progress.getAttribute('aria-valuenow'), null);
+    };
+    await page.goto(url, {waitUntil:'domcontentloaded'});
+    try {
+        await assertPhase('正在校验资源清单');
+    } finally {
+        allowManifest();
+    }
+    const start = page.getByRole('button', {name:'开始游戏'});
+    await start.click();
+    await assertPhase('正在加载游戏运行环境');
+    await page.waitForFunction(() => window.releaseRuntime);
+    await page.evaluate(() => window.releaseRuntime());
+    await assertPhase('正在准备开场包');
+    await page.waitForFunction(() => window.openingProgress);
+    await page.evaluate(() => window.openingProgress(1048576));
+    assert.equal(await progress.getAttribute('aria-valuenow'), '25');
+    assert.equal(await progress.getAttribute('aria-valuetext'), '25% · 1.0 / 4.0 MiB');
+    assert.equal(await progress.evaluate(meter => meter.style.getPropertyValue('--startup-value')), '25%');
+    assert.equal(await page.locator('#startup-bytes').evaluate(label => getComputedStyle(label).fontVariantNumeric), 'tabular-nums');
+    await page.evaluate(() => { window.openingProgress(4 * 1048576); window.releaseOpening(); });
+    await page.waitForFunction(() => window.fixture);
+    assert(await progress.isHidden());
+    assert(await page.locator('.snowfall').evaluate(el => getComputedStyle(el).animationName === 'none'));
+    assert(await page.evaluate(() => globalThis.crossOriginIsolated));
+    await page.evaluate(() => window.fixture.onExit(1));
+    assert(await page.locator('#stage').isHidden());
+    assert.equal(await page.evaluate(() => window.fixtureWakeLock.held), 0);
 }
 
 async function checkLanguageKeyboard(page) {
@@ -147,12 +228,44 @@ try {
         await context.addInitScript(() => {
             window.AudioWorkletNode ??= class {};
             window.AudioContext = class extends EventTarget {
-                state = 'running';
+                constructor() { super(); window.fixtureAudio = this; }
+                state = 'suspended';
+                currentTime = 2.5;
+                resumeAttempts = 0;
                 audioWorklet = {async addModule() {}};
-                createGain() { return window.fixtureGain = {gain:{value:1}, connect() {}}; }
-                resume() { window.fixtureAudioGesture = navigator.userActivation?.isActive; }
+                createGain() {
+                    return window.fixtureGain = {gain:{
+                        value:1,
+                        setTargetAtTime(value, time, constant) {
+                            this.target = [value,time,constant];
+                            this.value = value;
+                        }
+                    }, connect() {}};
+                }
+                async resume() {
+                    window.fixtureAudioGesture = navigator.userActivation?.isActive;
+                    ++this.resumeAttempts;
+                    if (this.blockResume) throw new Error('Gesture required by fixture');
+                    this.state = 'running';
+                }
                 async close() { this.state = 'closed'; }
             };
+            const wake = window.fixtureWakeLock = {requests:[], held:0};
+            Object.defineProperty(navigator, 'wakeLock', { configurable:true, value:{
+                async request(type) {
+                    wake.requests.push(type);
+                    ++wake.held;
+                    return Object.assign(new EventTarget(), {
+                        released:false,
+                        async release() {
+                            if (this.released) return;
+                            this.released = true;
+                            --wake.held;
+                            this.dispatchEvent(new Event('release'));
+                        }
+                    });
+                }
+            }});
         });
         return context.newPage();
     }
@@ -168,6 +281,24 @@ try {
     });
     const override = '/local/manifest.json?signature=private-copied-only';
     await page.goto(url + '/?manifest=' + encodeURIComponent(override));
+    assert(await page.evaluate(() => globalThis.crossOriginIsolated));
+    const pwa = await page.evaluate(async () => {
+        const link = document.querySelector('link[rel=manifest]');
+        const response = await fetch(link.href), manifest = await response.json();
+        const icons = await Promise.all([
+            document.querySelector('link[rel=apple-touch-icon]').href,
+            document.querySelector('link[rel=icon]').href,
+            ...manifest.icons.map(icon => new URL(icon.src, response.url).href),
+        ].map(async url => {
+            const result = await fetch(url);
+            return { sameOrigin: new URL(url).origin === location.origin, ok:result.ok, mime:result.headers.get('content-type') };
+        }));
+        return { display:manifest.display, type:response.headers.get('content-type'), icons };
+    });
+    assert.equal(pwa.display, 'standalone');
+    assert.equal(pwa.type, 'application/manifest+json');
+    assert(pwa.icons.length >= 4 && pwa.icons.every(icon => icon.ok && icon.sameOrigin && icon.mime.startsWith('image/')));
+    assert.equal(await page.locator('#version-number').textContent(), hostVersion);
     assert.equal(await unloadProtected(page), false);
     assert.equal(await page.locator('#launcher input, #launcher select').count(), 0);
     const start = page.locator('#start-game'), language = page.locator('#language');
@@ -234,9 +365,9 @@ try {
     await page.emulateMedia({colorScheme:'light', reducedMotion:'no-preference'});
     assert.deepEqual(await palette(), light);
     const manage = page.locator('#manage-saves'), saveDialog = page.locator('#save-manager');
-    for (const [width,height] of [[1440,900],[960,640],[620,850],[390,844],[320,568]]) {
+    for (const [width,height] of [[3840,2160],[2560,1440],[1920,1080],[1440,900],[960,640],[844,390],[620,850],[390,844],[320,568]]) {
         await page.setViewportSize({width,height});
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await checkLauncherBounds(page, width, height);
         const scene = await page.locator('.title-scene').boundingBox();
         const title = await logo.boundingBox(), controls = await page.locator('.launch-controls').boundingBox();
         assert(scene && title && controls);
@@ -297,6 +428,10 @@ try {
     assert.deepEqual(manifestRequests,[override,override]);
     assert(!await page.locator('#launch-screen').isVisible());
     assert(!await page.locator('#status').isVisible());
+    const desktopPanel = page.locator('#menu-panel');
+    assert(await desktopPanel.isHidden());
+    assert(await page.locator('#stage').evaluate(node => getComputedStyle(node).colorScheme === 'dark'));
+    assert.equal(await page.evaluate(() => globalThis.crossOriginIsolated), true);
     assert.equal(await unloadProtected(page), true);
     for (const [width, height] of [[960,640],[620,850],[1300,500],[1920,1080],[2560,1440],[3840,2160]]) {
         await page.setViewportSize({width,height});
@@ -307,7 +442,9 @@ try {
     }
     await page.setViewportSize({width:960,height:640});
     await page.mouse.move(30, 3);
-    await page.locator('#menu-panel').waitFor({state:'visible'});
+    await desktopPanel.waitFor({state:'visible'});
+    const pill = await desktopPanel.boundingBox();
+    assert(pill.width < 960 && Math.abs(pill.x - (960 - pill.width) / 2) < 1);
     assert.equal(await page.locator('#game-menus nav > details').count(), 3);
     assert.deepEqual(await page.locator('#game-menus nav > details > summary').allTextContents(),
         ['画面設定','環境設定','システム']);
@@ -334,14 +471,37 @@ try {
         document.dispatchEvent(new Event('visibilitychange'));
     }, hidden);
     assert.equal(await gain(), 1);
+    assert.deepEqual(await page.evaluate(() => window.fixtureWakeLock), {requests:['screen'], held:1});
     await setVisibility(true);
     assert.equal(await gain(), 1);
+    assert.equal(await page.evaluate(() => window.fixtureWakeLock.held), 0);
     await mute.check();
     assert.equal(await gain(), 0);
-    await setVisibility(null);
+    assert.deepEqual(await page.evaluate(() => window.fixtureGain.gain.target), [0,2.5,.018]);
+    await page.evaluate(() => { window.fixtureAudio.state = 'interrupted'; });
+    await setVisibility(false);
     assert.equal(await gain(), 1);
+    assert.deepEqual(await page.evaluate(() => window.fixtureGain.gain.target), [1,2.5,.018]);
+    assert.deepEqual(await page.evaluate(() => window.fixtureWakeLock), {requests:['screen','screen'], held:1});
+    assert.deepEqual(await page.evaluate(() => [window.fixtureAudio.state, window.fixtureAudio.resumeAttempts]), ['running',2]);
+    await setVisibility(true);
+    await page.evaluate(() => Object.assign(window.fixtureAudio,{state:'suspended',blockResume:true}));
+    await setVisibility(false);
+    assert.deepEqual(await page.evaluate(() => [window.fixtureAudio.state, window.fixtureAudio.resumeAttempts]), ['suspended',3]);
+    await page.evaluate(() => {
+        window.fixtureAudio.blockResume = false;
+        document.getElementById('canvas').dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch'}));
+    });
+    assert.deepEqual(await page.evaluate(() => [window.fixtureAudio.state, window.fixtureAudio.resumeAttempts]), ['running',4]);
+    await page.evaluate(() => { delete document.hidden; });
+    await page.keyboard.press('Escape');
+    await page.mouse.move(31, 3);
+    await desktopPanel.waitFor({state:'visible'});
     await page.locator('#game-menus summary').first().click();
     const leaf = page.locator('nav button').first();
+    await page.mouse.move(620, 300);
+    await page.waitForTimeout(230);
+    assert(await leaf.isVisible());
     await leaf.hover();
     await page.waitForTimeout(230);
     assert(await leaf.isVisible());
@@ -352,7 +512,6 @@ try {
     await page.mouse.move(600, 300);
     await page.locator('#menu-panel').waitFor({state:'hidden'});
     const nativeBar = (device, state) => device.evaluate(value => window.fixture.wa2HostEvent('menu-bar',value), state);
-    const desktopPanel = page.locator('#menu-panel');
     await nativeBar(page,'show'); assert(await desktopPanel.isVisible());
     await nativeBar(page,'hide'); assert(!await desktopPanel.isVisible());
     await nativeBar(page,'show');
@@ -367,8 +526,8 @@ try {
     assert(await page.evaluate(() => window.fixtureSkipKey && document.querySelector('#menu-panel').hidden));
     async function openByKeyboard() {
         await page.keyboard.press('Tab');
-        assert(await page.locator('#menu-toggle').evaluate(node => node === document.activeElement));
-        await page.keyboard.press('Enter');
+        assert(await desktopPanel.isVisible());
+        assert(await page.locator('nav summary').first().evaluate(node => node === document.activeElement));
     }
     await openByKeyboard();
     assert(await page.locator('nav summary').first().evaluate(node => node === document.activeElement));
@@ -433,6 +592,11 @@ try {
     assert.equal(await touch.locator('html').getAttribute('lang'),'ja-JP');
     assert.equal(await languageOption(touch,'en-US').count(),0);
     assert(await touch.locator('#touch-menu-hint').isVisible());
+    await touch.setViewportSize({width:844,height:390});
+    await checkLauncherBounds(touch, 844, 390);
+    await touch.locator('#language').tap();
+    await checkPickerBounds(touch);
+    await languageOption(touch,'ja-JP').tap();
     await touch.setViewportSize({width:320,height:568});
     await touch.locator('#language').tap();
     await touch.getByRole('listbox').waitFor();
@@ -454,6 +618,7 @@ try {
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
     assert(!await touch.locator('#touch-menu-hint').isVisible());
     const panel = touch.locator('#menu-panel'), title = panel.locator('nav > details > summary');
+    assert(await panel.isHidden());
     for (const width of [320,390]) {
         await touch.setViewportSize({width,height:844});
         assert(await touch.locator('#menu-toggle').evaluate(el => getComputedStyle(el).opacity === '0'));
@@ -462,18 +627,22 @@ try {
             assert(await touch.locator('#toggle-fullscreen').isHidden());
             const positions = await title.evaluateAll(titles => titles.map(el => {
                 const box=el.getBoundingClientRect(), text=document.createRange();
-                text.selectNodeContents(el);
-                return {y:box.y, right:box.right, h:box.height, lines:text.getClientRects().length,
+                text.selectNodeContents(el.querySelector('.wa2-menu-caption'));
+                return {y:box.y, right:box.right, w:box.width, h:box.height, lines:text.getClientRects().length,
                     target:el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))};
             }));
             assert.equal(positions.length,3);
-            assert(positions.every(p=>p.y===positions[0].y && p.right<=width && p.h>=44 && p.lines===1 && p.target), JSON.stringify(positions));
+            assert(positions.every(p=>p.y===positions[0].y && p.right<=width && p.w>=44 && p.h>=44 && p.lines===1 && p.target), JSON.stringify(positions));
             await title.nth(i).tap();
             await panel.locator('nav > details[open] button').tap();
             assert.equal(await touch.evaluate(() => window.lastCommand),41+i);
             assert(!await panel.isVisible());
         }
     }
+    await touch.touchscreen.tap(150,3);
+    await touch.locator('#background-audio').tap();
+    assert(await touch.locator('#mute-background').isChecked());
+    assert(await panel.isHidden());
     await touch.touchscreen.tap(150,3);
     await nativeBar(touch,'show'); await nativeBar(touch,'hide');
     assert(await panel.isVisible());
@@ -535,6 +704,7 @@ try {
     assert.equal(await languageValue(production),'uk-UA');
     assert.equal(await production.locator('#toggle-fullscreen').textContent(),'На весь екран');
     await production.setViewportSize({width:320,height:568});
+    await checkLauncherBounds(production, 320, 568);
     await production.locator('#language').click();
     await production.getByRole('listbox').waitFor();
     assert.equal(await production.getByRole('option').count(),4);
@@ -551,6 +721,7 @@ try {
     assert.equal(await production.locator('#start-label').textContent(),'Start game');
     assert.equal(await production.locator('#menu-toggle').textContent(),'Game menu');
     assert.equal(await production.locator('#toggle-fullscreen').textContent(),'Fullscreen');
+    await checkLauncherBounds(production, 320, 568);
     await production.getByRole('button', {name:'Start game'}).click();
     await production.waitForFunction(() => !!window.fixture);
     assert.equal(await unloadProtected(production), true);
@@ -575,6 +746,9 @@ try {
         assert(!await incompatible.evaluate(() => !!window.fixture));
     }
     await incompatible.context().close();
+    const startup = await pageFor({locale:'zh-CN', viewport:{width:844,height:390}});
+    await checkStartupProgress(startup);
+    await startup.context().close();
     const boot = await pageFor({viewport:{width:390, height:844}, hasTouch:true, isMobile:true});
     await boot.addInitScript(() => localStorage.setItem('wa2-language', 'ja-JP'));
     await boot.route('**/title-*.webp', route => route.fulfill({status:404,body:''}));
@@ -594,6 +768,8 @@ try {
     assert(!await boot.locator('#title-art').isVisible());
     assert(!await boot.locator('#scene-art').isVisible());
     assert(await boot.locator('.title-type').isVisible());
+    assert(await boot.locator('.title-scene').evaluate(scene =>
+        getComputedStyle(scene).backgroundImage.includes('/winter-studio.webp')));
     assert.equal(await boot.getByRole('heading',{name:'WHITE ALBUM2'}).count(), 1);
     assert.equal(await boot.locator('.title-type').textContent(), 'WHITE ALBUM2');
     await boot.evaluate(() => {

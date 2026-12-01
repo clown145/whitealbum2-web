@@ -4,6 +4,9 @@ import { widgetCaption, widgetStrings } from './widget-labels.mjs';
 const wmCommand = 0x111;
 const wmClose = 0x10;
 const label = value => value.replace(/&&|&/g, match => match === '&&' ? '&' : '');
+const trackbar = 'msctls_trackbar32';
+const dialogActions = new Set([1, 2]); // IDOK and IDCANCEL.
+const settingsTrackbars = [1005, 1006, 1007, 1008]; // The Main volume and transparency templates.
 const menuSeparator = 0x800;
 const windowSizes = new Set([40004, 40059, 40061]);
 const hiddenMenuCommands = new Set([
@@ -33,6 +36,67 @@ function browserMenuItems(items, fullscreenSupported) {
   return visible;
 }
 
+const iconPaths = {
+  close: 'm6 6 12 12M18 6 6 18',
+  check: 'm5 12 4 4L19 6',
+  chevron: 'm7 10 5 5 5-5',
+  display: 'M3 4h18v12H3zM8 21h8m-4-5v5',
+  preferences: 'M4 6h3m4 0h9M4 12h9m4 0h3M4 18h2m4 0h10M7 4v4m10 2v4M6 16v4',
+  system: 'M8 3h8l5 5v8l-5 5H8l-5-5V8zM12 8v4m0 4h.01',
+};
+
+function menuIcon(item) {
+  const hasCommand = (item, ids) => ids.includes(item.id) || item.children.some(child => hasCommand(child, ids));
+  if (hasCommand(item, [40002, 40004])) return 'display';
+  if (hasCommand(item, [40001, 40068])) return 'system';
+  return 'preferences';
+}
+
+function controlRole(c) {
+  const type = c.type.toLowerCase(), kind = c.style & 15;
+  if (type === trackbar) return c.style & 2 ? 'other' : 'range';
+  if (type === '#129') return 'edit';
+  if (type === '#130' && (c.style & 31) <= 2) return 'label';
+  if (type === '#128') {
+    if (kind === 7) return 'group';
+    if ([0, 1, 11].includes(kind)) return dialogActions.has(c.id) ? 'action' : 'button';
+    if ([2, 3, 4, 5, 6, 9].includes(kind)) return 'choice';
+  }
+  return 'other';
+}
+
+const readOrder = (a, b) => a.bounds[1] - b.bounds[1] || a.bounds[0] - b.bounds[0];
+
+function insideGroup(control, group) {
+  const [x, y, w, h] = control.bounds, [left, top, width, height] = group.bounds;
+  return x >= left && y >= top && x + w <= left + width && y + h <= top + height;
+}
+
+function adjacentLabel(control, labels, tolerance = 0) {
+  const [x, y, , h] = control.bounds;
+  let closest, distance = Infinity;
+  for (const candidate of labels) {
+    const [left, top, width, height] = candidate.bounds;
+    const right = left + width, bottom = top + height;
+    if (right > x + tolerance || top >= y + h || bottom <= y) continue;
+    const gap = Math.abs(x - right);
+    if (gap < distance) { closest = candidate; distance = gap; }
+  }
+  return closest;
+}
+
+function trackbarScale(ranges, labels) {
+  if (!ranges.length) return [];
+  const [x, y, w] = ranges[0].bounds;
+  const above = labels.filter(c => {
+    const [, top, , height] = c.bounds;
+    return top + height <= y && y - top - height <= 10;
+  });
+  const start = above.find(c => Math.abs(c.bounds[0] - x) <= 15);
+  const end = above.find(c => Math.abs(c.bounds[0] + c.bounds[2] - x - w) <= 15);
+  return start && end && start !== end ? [start, end] : [];
+}
+
 function iconUrl(icon) {
   const { width, height, dib } = icon;
   if (!(width >= 1 && width <= 256 && height >= 1 && height <= 256) ||
@@ -57,6 +121,23 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
   if (!mount?.ownerDocument) throw new Error('Browser widgets require a DOM mount element');
   const doc = mount.ownerDocument;
   const element = tag => doc.createElement(tag);
+  function glyph(name, className) {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('class', 'wa2-icon ' + className);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.75');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const path = doc.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', iconPaths[name]);
+    svg.append(path);
+    return svg;
+  }
   const menus = new Map();
   const dialogs = new Map();
   const controls = new Map();
@@ -117,7 +198,7 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
   function makeControl(dialog, c) {
     const type = c.type.toLowerCase();
     const kind = c.style & 15;
-    let node, input, caption, apply;
+    let node, input, caption, apply, showValue;
     if (type === '#128' && [0, 1, 11].includes(kind)) {
       node = input = element('button');
       input.type = 'button';
@@ -143,8 +224,6 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
       node = input = element('fieldset');
       caption = element('legend');
       node.append(caption);
-      node.style.pointerEvents = 'none';
-      node.style.zIndex = '0';
       apply = model => { caption.textContent = captionText(model.text); };
     } else if (type === '#129') {
       node = input = element(c.style & 4 ? 'textarea' : 'input');
@@ -189,7 +268,7 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
         }
         input.selectedIndex = model.selection;
       };
-    } else if (type === 'msctls_trackbar32') {
+    } else if (type === trackbar) {
       node = element('div');
       node.className = 'wa2-trackbar';
       input = element('input');
@@ -202,11 +281,16 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
       const value = element('output');
       value.setAttribute('aria-hidden', 'true');
       node.append(input, value);
-      function showValue() {
-        const text = input.min === '0' && input.max === '100' ? input.value + '%' : input.value;
+      showValue = () => {
+        const span = Number(input.max) - Number(input.min);
+        const ratio = span > 0 ? Math.min(1, Math.max(0, (Number(input.value) - Number(input.min)) / span)) : 0;
+        const percent = Math.round(ratio * 100);
+        const text = dialog.node.dataset.layout === 'settings' ? percent + '%' :
+          input.min === '0' && input.max === '100' ? input.value + '%' : input.value;
+        input.style.setProperty('--range-fill', percent + '%');
         value.value = text;
         input.setAttribute('aria-valuetext', text);
-      }
+      };
       function slide(code) {
         showValue();
         const position = Number(input.value);
@@ -219,18 +303,84 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
         input.min = model.minimum;
         input.max = model.maximum;
         input.value = model.position;
-        showValue();
       };
     } else {
       throw new Error('Unsupported browser control ' + c.type + ' (style ' + c.style + ')');
     }
-    node.style.position = 'absolute';
-    node.style.boxSizing = 'border-box';
-    if (!node.style.zIndex) node.style.zIndex = '1';
-    dialog.body.append(node);
-    const item = { token: c.token, id: c.id, type, style: c.style, node, input, apply };
+    const item = { token: c.token, id: c.id, type, style: c.style, node, input, apply, showValue };
     controls.set(c.token, item);
     return item;
+  }
+
+  function layoutControls(dialog, model, settings) {
+    const { body, actions, items } = dialog;
+    // Reparent only when the template changes. Trackbar updates can arrive
+    // during a drag and must keep both the focused element and its capture.
+    const signature = JSON.stringify(model.controls.map(c => [c.token, c.type, c.id, c.style, c.bounds,
+      controlRole(c) === 'group' && c.visible && c.enabled]));
+    if (dialog.layoutSignature === signature) return;
+    dialog.layoutSignature = signature;
+    dialog.labels.clear();
+    dialog.node.dataset.layout = settings ? 'settings' : 'coordinates';
+    const focused = doc.activeElement;
+    const restoreFocus = dialog.node.contains(focused);
+    const node = c => items.get(c.token).node;
+    body.replaceChildren();
+    actions.replaceChildren();
+    for (const c of model.controls) {
+      if (controlRole(c) === 'group') node(c).querySelector('.wa2-setting-group-content')?.remove();
+    }
+    if (settings) {
+      const groups = model.controls.filter(c => controlRole(c) === 'group' && c.visible && c.enabled);
+      const contents = new Map([[undefined, []], ...groups.map(group => [group, []])]);
+      for (const c of model.controls) {
+        const role = controlRole(c);
+        if (role === 'action') { actions.append(node(c)); continue; }
+        const group = role === 'group' ? undefined : groups.find(candidate => insideGroup(c, candidate));
+        contents.get(group).push(c);
+      }
+      for (const [group, entries] of contents) {
+        const section = group ? element('div') : body;
+        if (group) {
+          section.className = 'wa2-setting-group-content';
+          node(group).append(section);
+        }
+        const controls = [...entries].sort(readOrder);
+        const labels = controls.filter(c => controlRole(c) === 'label');
+        const choices = controls.filter(c => controlRole(c) === 'choice');
+        const ranges = controls.filter(c => controlRole(c) === 'range');
+        const endpoints = trackbarScale(ranges, labels);
+        const paired = new Set(endpoints);
+        const rows = new Map();
+        if (endpoints.length) {
+          const scale = element('div'), values = element('div');
+          scale.className = 'wa2-setting-row wa2-setting-scale';
+          values.className = 'wa2-setting-scale-labels';
+          values.append(...endpoints.map(node));
+          scale.append(values);
+          section.append(scale);
+        }
+        for (const c of controls.filter(c => ['range', 'edit'].includes(controlRole(c)))) {
+          const candidates = (controlRole(c) === 'range' ? [...choices, ...labels] : labels).filter(c => !paired.has(c));
+          const nearby = adjacentLabel(c, candidates, 4);
+          if (nearby) paired.add(nearby);
+          const row = element('div'), labelGroup = element('div'), caption = element('span');
+          row.className = 'wa2-setting-row';
+          labelGroup.className = 'wa2-setting-label';
+          if (nearby) labelGroup.append(node(nearby));
+          labelGroup.append(caption);
+          row.append(labelGroup, node(c));
+          rows.set(c, row);
+          dialog.labels.set(c.token, { nearby: nearby?.token, group: group?.token, caption, row });
+        }
+        for (const c of controls) {
+          if (!paired.has(c)) section.append(rows.get(c) ?? node(c));
+        }
+      }
+    } else {
+      for (const c of model.controls) body.append(node(c));
+    }
+    if (restoreFocus && focused.isConnected) focused.focus({ preventScroll: true });
   }
 
   function show(token, visible) {
@@ -241,8 +391,13 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
   function update(token, model) {
     const dialog = getDialog(token);
     dialog.heading.textContent = widgetCaption(model.title, language);
-    dialog.body.style.width = Math.max(model.width * 2, 1) + 'px';
-    dialog.body.style.height = Math.max(model.height * 2, 1) + 'px';
+    const roles = model.controls.map(controlRole);
+    // Resource IDs aren't part of the dialog JSON. Identify Main's two
+    // settings layouts by their shared trackbar IDs and supported controls.
+    const ranges = new Set(model.controls.filter((_, i) => roles[i] === 'range').map(c => c.id));
+    const settings = !roles.includes('other') && roles.includes('action') && settingsTrackbars.every(id => ranges.has(id));
+    dialog.body.style.width = settings ? '' : Math.max(model.width * 2, 1) + 'px';
+    dialog.body.style.height = settings ? '' : Math.max(model.height * 2, 1) + 'px';
     const keep = new Set();
     for (const c of model.controls) {
       let item = dialog.items.get(c.token);
@@ -257,26 +412,34 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
       keep.add(c.token);
       item.apply(c, item);
       const [x, y, w, h] = c.bounds;
-      if (item.type === 'msctls_trackbar32') {
-        let nearbyLabel, nearEdge = -Infinity;
-        for (const control of model.controls) {
-          if (control.type !== '#130' || !control.visible || !control.text.trim()) continue;
-          const [left, top, width, height] = control.bounds;
-          const right = left + width;
-          if (right <= x && right > nearEdge && top < y + h && top + height > y) {
-            nearbyLabel = control.text;
-            nearEdge = right;
-          }
-        }
-        item.input.setAttribute('aria-label', captionText(c.text || nearbyLabel || strings.slider));
-      }
-      Object.assign(item.node.style, { left: x * 2 + 'px', top: y * 2 + 'px',
-        width: Math.max(1, w * 2) + 'px', height: Math.max(1, h * 2) + 'px' });
+      Object.assign(item.node.style, { left: settings ? '' : x * 2 + 'px', top: settings ? '' : y * 2 + 'px',
+        width: settings ? '' : Math.max(1, w * 2) + 'px', height: settings ? '' : Math.max(1, h * 2) + 'px' });
       item.node.hidden = !c.visible;
       item.input.disabled = !c.enabled;
     }
     for (const [id, item] of dialog.items) {
       if (!keep.has(id)) { removeControl(item); dialog.items.delete(id); }
+    }
+    layoutControls(dialog, model, settings);
+    dialog.actions.hidden = !settings || !model.controls.some(c => c.visible && controlRole(c) === 'action');
+    const byToken = new Map(model.controls.map(c => [c.token, c]));
+    for (const c of model.controls) {
+      const item = dialog.items.get(c.token), pairing = dialog.labels.get(c.token);
+      if (item.type !== trackbar && !pairing) continue;
+      const nearby = pairing ? byToken.get(pairing.nearby) : adjacentLabel(c,
+        model.controls.filter(control => control.type === '#130' && control.visible && control.text.trim()));
+      const extra = byToken.get(pairing?.group)?.text;
+      const visibleLabel = nearby?.visible && nearby.text.trim();
+      const nativeLabel = item.type === trackbar && c.text;
+      const preferredLabel = pairing ? visibleLabel || nativeLabel : nativeLabel || visibleLabel;
+      const caption = captionText(preferredLabel || extra || (item.type === trackbar ? strings.slider : strings.field));
+      if (pairing) {
+        pairing.caption.textContent = caption;
+        pairing.caption.hidden = Boolean(visibleLabel) || !c.visible;
+        pairing.row.hidden = !c.visible && !nearby?.visible;
+      }
+      item.input.setAttribute('aria-label', caption);
+      item.showValue?.();
     }
     show(token, model.visible);
   }
@@ -291,15 +454,17 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
   function create(token, model) {
     if (dialogs.has(token)) throw new Error('Duplicate browser dialog ' + token);
     const node = element('dialog'), heading = element('h2'), close = element('button'), body = element('div');
-    const bar = element('header'), viewport = element('div');
+    const bar = element('header'), viewport = element('div'), actions = element('footer');
     node.tabIndex = -1;
     node.className = 'wa2-model-dialog';
     heading.id = 'wa2-dialog-title-' + token;
     node.setAttribute('aria-labelledby', heading.id);
     bar.className = 'wa2-dialog-heading';
     viewport.className = 'wa2-dialog-viewport';
+    actions.className = 'wa2-dialog-actions wa2-model-actions';
+    actions.hidden = true;
     close.type = 'button';
-    close.textContent = '×';
+    close.append(glyph('close', 'wa2-dialog-close-icon'));
     close.setAttribute('aria-label', strings.close);
     close.onclick = () => message(token, wmClose);
     node.oncancel = event => { event.preventDefault(); message(token, wmClose); };
@@ -315,19 +480,21 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
     node.onkeypress = node.onkeyup = event => event.stopPropagation();
     bar.append(heading, close);
     viewport.append(body);
-    node.append(bar, viewport);
+    node.append(bar, viewport, actions);
     mount.append(node);
-    dialogs.set(token, { token, node, heading, body, items: new Map() });
+    dialogs.set(token, { token, node, heading, body, actions, labels: new Map(), items: new Map() });
     try { update(token, model); } catch (error) { destroy(token); throw error; }
   }
 
   function paintMenuItem(node, item, display) {
     const checked = display?.checked ?? Boolean(item.state & 8);
     const caption = item.id === 40004 ? strings.fitWindow : captionText(item.text);
-    node.textContent = (checked ? '✓ ' : '') + caption;
+    node.querySelector('.wa2-menu-caption').textContent = caption;
+    node.querySelector('.wa2-menu-check')?.toggleAttribute('hidden', !checked);
+    node.toggleAttribute('data-checked', checked);
     if (node.tagName === 'BUTTON') {
       node.disabled = display?.disabled ?? Boolean(item.state & 3);
-      if (display) node.setAttribute('aria-pressed', String(checked));
+      if (display || checked || (item.type & 0x200)) node.setAttribute('aria-pressed', String(checked));
     }
   }
   function refreshDisplayItems() {
@@ -350,6 +517,7 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
         if (item.type & menuSeparator) { parent.append(element('hr')); continue; }
         const display = windowMenu?.itemState(item);
         const disabled = display?.disabled ?? Boolean(item.state & 3);
+        const topLevel = parent === nav;
         let node;
         if (!disabled && item.children.length) {
           const group = element('details'), title = element('summary'), contents = element('div');
@@ -374,6 +542,12 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
           };
           parent.append(button);
         }
+        const caption = element('span');
+        caption.className = 'wa2-menu-caption';
+        if (topLevel) node.append(glyph(menuIcon(item), 'wa2-menu-icon'));
+        node.append(caption);
+        if (node.tagName === 'SUMMARY') node.append(glyph('chevron', 'wa2-menu-chevron'));
+        else node.append(glyph('check', 'wa2-menu-check'));
         paintMenuItem(node,item,display);
         if (display) displayItems.push([node,item]);
       }

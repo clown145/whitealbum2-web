@@ -1,0 +1,266 @@
+@layer components {
+  #stage {
+    --stage-height: 100vh;
+    --playable-width: calc(100vw - var(--safe-left) - var(--safe-right));
+    --playable-height: calc(var(--stage-height) - var(--safe-top) - var(--safe-bottom));
+    --picture-width: min(var(--playable-width), calc(var(--playable-height) * 16 / 9));
+    position: fixed;
+    inset: 0;
+    height: var(--stage-height);
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    display: grid;
+    place-items: center;
+    color: var(--ink);
+    background: var(--night-950);
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  @supports (height: 100dvh) {
+    #stage { --stage-height: 100dvh; }
+  }
+
+  /* SDL maps input through the box of the visible 16:9 picture. */
+  #canvas {
+    display: block;
+    width: var(--picture-width);
+    height: calc(var(--picture-width) * 9 / 16);
+    background: #000;
+    outline: none;
+    touch-action: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  #rotate-hint, #touch-secondary { display: none; }
+
+  #menu-dismiss {
+    @apply absolute inset-0 size-full border-0 bg-transparent;
+    z-index: 1;
+    pointer-events: auto;
+    touch-action: none;
+    cursor: default;
+  }
+
+  #menu-dock {
+    position: absolute;
+    inset: var(--safe-top) var(--safe-right) auto var(--safe-left);
+    z-index: 2;
+    display: grid;
+    justify-items: center;
+    padding: .375rem .5rem 0;
+    pointer-events: none;
+  }
+
+  #menu-toggle, #menu-panel { pointer-events: auto; }
+  #menu-dock :is(button, summary), #background-audio {
+    @apply inline-flex items-center justify-center gap-1.5;
+    min-width: 46px;
+    min-height: 46px;
+    padding: .375rem .65rem;
+    border-radius: var(--radius-pill);
+    font-size: .875rem;
+    line-height: 1.25;
+    text-align: start;
+  }
+
+  #menu-dock #menu-toggle {
+    position: absolute;
+    inset: 0 auto auto 0;
+    opacity: 0;
+    pointer-events: none;
+    background: var(--surface-raised);
+  }
+
+  #menu-dock #menu-toggle:focus-visible { opacity: 1; pointer-events: auto; }
+
+  #menu-panel, .wa2-game-menu > details > .wa2-submenu, #status, .wa2-window-prompt {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: blur(18px) saturate(140%);
+  }
+
+  #menu-panel {
+    @apply relative flex items-center gap-1;
+    max-width: 100%;
+    padding: .25rem;
+    border-radius: var(--radius-pill);
+  }
+
+  #game-menus { min-width: 0; }
+  .wa2-game-menu { @apply flex items-center; }
+  .wa2-game-menu details { position: relative; }
+  .wa2-game-menu summary { list-style: none; }
+  .wa2-game-menu summary::-webkit-details-marker { display: none; }
+  .wa2-menu-caption { min-width: 0; }
+  .wa2-menu-chevron { width: .75rem; height: .75rem; }
+  details[open] > summary .wa2-menu-chevron { rotate: 180deg; }
+
+  .wa2-game-menu > details > .wa2-submenu {
+    position: absolute;
+    z-index: 1;
+    inset: 100% auto auto 0;
+    min-width: 13rem;
+    max-width: min(24rem, calc(var(--playable-width) - 1rem));
+    max-height: calc(var(--playable-height) - 4rem);
+    padding: .35rem;
+    border-radius: var(--radius-panel);
+    overflow: auto;
+    overscroll-behavior: contain;
+    background-color: var(--surface-raised);
+  }
+
+  .wa2-game-menu > details:last-child > .wa2-submenu { inset-inline: auto 0; }
+  #menu-dock .wa2-submenu :is(button, summary) {
+    width: 100%;
+    justify-content: start;
+    overflow-wrap: anywhere;
+    border-radius: var(--radius-control);
+  }
+  .wa2-submenu .wa2-submenu { padding-inline-start: .8rem; }
+  .wa2-submenu .wa2-menu-chevron { margin-inline-start: auto; }
+  .wa2-menu-check { color: var(--accent); }
+  .wa2-submenu button[data-checked] { color: var(--accent); }
+  #menu-dock :is(button:not(:disabled), summary):hover,
+  #menu-dock details[open] > summary, #background-audio:hover { background: var(--subtle); }
+  #menu-dock button:disabled { color: var(--muted); opacity: .55; }
+
+  #stage-actions {
+    @apply flex items-center justify-center;
+    border-inline-start: 1px solid var(--divider);
+    padding-inline-start: .25rem;
+  }
+  #background-audio {
+    position: relative;
+    gap: .35rem;
+    cursor: pointer;
+  }
+  #mute-background {
+    @apply absolute inset-0 size-full opacity-0;
+    cursor: pointer;
+  }
+  .mute-slash { visibility: hidden; }
+  #background-audio:has(input:checked) .mute-slash { visibility: visible; }
+  #background-audio:has(input:checked) { color: var(--accent); background: var(--subtle); }
+  #background-audio:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 3px; }
+  .background-audio-state {
+    width: .425rem;
+    height: .425rem;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+  }
+  #background-audio:has(input:checked) .background-audio-state { background: currentColor; }
+
+  #status {
+    position: fixed;
+    z-index: 3;
+    inset: auto 0 max(.75rem, var(--safe-bottom));
+    width: max-content;
+    max-width: calc(var(--playable-width) - 1rem);
+    margin-inline: auto;
+    padding: .5rem .8rem;
+    border-radius: var(--radius-control);
+    overflow-wrap: anywhere;
+    pointer-events: none;
+  }
+  #status:empty { display: none; }
+  .wa2-window-prompt {
+    position: absolute;
+    z-index: 4;
+    inset: calc(var(--safe-top) + 3.75rem) var(--safe-right) auto var(--safe-left);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: .25rem;
+    width: fit-content;
+    max-width: calc(var(--playable-width) - 1rem);
+    margin-inline: auto;
+    padding: .25rem .5rem;
+    border-radius: var(--radius-control);
+    pointer-events: auto;
+  }
+  .wa2-window-prompt :is(a, button) {
+    @apply inline-flex items-center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: .3rem .65rem;
+    border-radius: var(--radius-control);
+    text-decoration: underline;
+    text-underline-offset: .2em;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    #menu-panel, .wa2-game-menu details[open] > .wa2-submenu {
+      animation: dock-arrival 150ms ease-out both;
+    }
+    #menu-dock :is(button, summary), #background-audio {
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+    .wa2-menu-chevron { transition: rotate 150ms ease; }
+  }
+  @keyframes dock-arrival {
+    from { opacity: 0; scale: .985; }
+    to { opacity: 1; scale: 1; }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    /* Limit the gesture surface over the picture to preserve SDL touch input. */
+    #menu-dock #menu-toggle {
+      width: 100%;
+      height: clamp(10px, calc((var(--playable-height) - var(--picture-width) * 9 / 16) / 2), 32px);
+      min-height: 0;
+      padding: 0;
+      overflow: hidden;
+      pointer-events: auto;
+      touch-action: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+    #menu-dock #menu-toggle[aria-expanded=true],
+    #wa2-widgets:has(dialog[open]) #menu-toggle { pointer-events: none; }
+    #menu-dock #menu-toggle:focus-visible[aria-expanded=false] {
+      width: auto;
+      min-height: 44px;
+      padding: .375rem .65rem;
+    }
+    #touch-secondary { display: inline-flex; }
+  }
+
+  @media (max-width: 39rem) {
+    #menu-panel { flex-direction: column; gap: 0; border-radius: 1.35rem; }
+    #menu-panel .wa2-game-menu > :is(details, button) { position: static; }
+    #menu-panel .wa2-game-menu > details > .wa2-submenu {
+      inset: 100% 0 auto;
+      min-width: 0;
+      max-width: none;
+      max-height: calc(var(--playable-height) - 6.75rem);
+    }
+    #menu-panel .wa2-game-menu > details > summary {
+      padding-inline: .38rem;
+      gap: .24rem;
+      white-space: nowrap;
+    }
+    #menu-panel .wa2-game-menu > details > summary .wa2-menu-icon { display: none; }
+    #stage-actions { width: 100%; border: 0; border-top: 1px solid var(--divider); padding: 0; }
+  }
+
+  @media (max-width: 21rem) {
+    #menu-panel .wa2-game-menu > details > summary { font-size: .75rem; }
+    #menu-panel .wa2-game-menu > details > summary .wa2-menu-chevron { width: .6rem; }
+  }
+
+  @media (hover: none) and (max-width: 48rem) and (max-aspect-ratio: 4/5) {
+    #rotate-hint {
+      display: block;
+      position: absolute;
+      inset: calc(var(--safe-top) + (var(--playable-height) + var(--picture-width) * 9 / 16) / 2 + 1rem)
+        var(--safe-right) auto var(--safe-left);
+      text-align: center;
+      font-size: .8rem;
+      color: var(--muted);
+      pointer-events: none;
+    }
+  }
+}

@@ -1,0 +1,296 @@
+@layer components {
+  #wa2-widgets {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    color-scheme: dark;
+    color: var(--ink);
+  }
+
+  #wa2-widgets :is(.wa2-model-dialog, .wa2-message-dialog) {
+    --dialog-top: calc(var(--visible-top, 0px) + var(--safe-top) + .5rem);
+    --dialog-right: calc(100vw - var(--visible-left, 0px) - var(--visible-width, 100vw) + var(--safe-right) + .5rem);
+    --dialog-bottom: calc(var(--stage-height) - var(--visible-top, 0px) - var(--visible-height, var(--stage-height)) + var(--safe-bottom) + .5rem);
+    --dialog-left: calc(var(--visible-left, 0px) + var(--safe-left) + .5rem);
+    --dialog-control: color-mix(in srgb, var(--night-700) 72%, var(--night-900));
+    --dialog-track: color-mix(in srgb, var(--night-700) 86%, var(--ice-300));
+    --dialog-thumb: var(--ice-100);
+    position: fixed;
+    inset: var(--dialog-top) var(--dialog-right) auto var(--dialog-left);
+    z-index: 1001;
+    max-inline-size: calc(100vw - var(--dialog-left) - var(--dialog-right));
+    max-block-size: calc(var(--stage-height) - var(--dialog-top) - var(--dialog-bottom));
+    margin: 0 auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-panel);
+    background: color-mix(in srgb, var(--night-900) 91%, transparent);
+    color: inherit;
+    box-shadow: var(--glass-shadow);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    backdrop-filter: blur(18px) saturate(140%);
+    pointer-events: auto;
+    font: 500 .9375rem/1.45 var(--font-ui);
+  }
+
+  #wa2-widgets :is(.wa2-model-dialog[data-layout="settings"], .wa2-message-dialog) {
+    inset-block-end: var(--dialog-bottom);
+    margin-block: auto;
+  }
+
+  .wa2-model-dialog { padding: 0; }
+  .wa2-model-dialog[open] { display: flex; flex-direction: column; }
+  .wa2-model-dialog[data-layout="settings"] { inline-size: 36rem; }
+
+  .wa2-dialog-heading {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .45rem .65rem .45rem clamp(1rem, 3.2vw, 1.5rem);
+    border-bottom: 1px solid var(--divider);
+  }
+
+  .wa2-dialog-heading h2, .wa2-message-dialog h2 {
+    margin: 0;
+    font: 600 clamp(1.15rem, 3vw, 1.55rem)/1.2 var(--font-editorial);
+    overflow-wrap: anywhere;
+  }
+
+  .wa2-dialog-heading button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .wa2-dialog-viewport {
+    min-block-size: 0;
+    max-inline-size: 100%;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding: .5rem;
+  }
+
+  .wa2-model-dialog[data-layout="coordinates"] .wa2-dialog-viewport > div { position: relative; }
+  .wa2-model-dialog[data-layout="coordinates"] .wa2-dialog-viewport > div > * {
+    position: absolute;
+    z-index: 1;
+    box-sizing: border-box;
+  }
+  .wa2-model-dialog[data-layout="coordinates"] .wa2-dialog-viewport > div > fieldset {
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  .wa2-model-dialog[data-layout="settings"] .wa2-dialog-viewport > div {
+    display: grid;
+    gap: .65rem;
+    padding: clamp(.85rem, 3.2vw, 1.5rem);
+  }
+
+  .wa2-dialog-viewport fieldset {
+    min-inline-size: 0;
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+  }
+
+  .wa2-model-dialog[data-layout="settings"] fieldset { padding: .2rem .85rem .6rem; }
+  .wa2-model-dialog[data-layout="settings"] legend {
+    padding-inline: .4rem;
+    color: var(--muted);
+    font-size: .8125rem;
+    font-weight: 650;
+  }
+  .wa2-setting-group-content { display: grid; gap: .35rem; }
+
+  .wa2-setting-row {
+    display: grid;
+    grid-template-columns: minmax(5rem, 2fr) minmax(0, 3fr);
+    align-items: center;
+    gap: .7rem;
+    min-inline-size: 0;
+    min-block-size: 44px;
+  }
+
+  .wa2-setting-label { min-inline-size: 0; overflow-wrap: anywhere; }
+  .wa2-setting-scale { min-block-size: 0; }
+  .wa2-setting-scale-labels {
+    grid-column: 2;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .25rem;
+    padding-inline-end: calc(4ch + .5rem);
+    color: var(--muted);
+    font-size: .8125rem;
+  }
+
+  .wa2-dialog-viewport :is(button, input:not([type="range"], [type="checkbox"], [type="radio"]), textarea, select),
+  .wa2-dialog-actions > button {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    background: var(--dialog-control);
+    color: inherit;
+  }
+
+  .wa2-dialog-viewport button, .wa2-dialog-actions > button { padding-inline: .85rem; line-height: 1.25; }
+  .wa2-setting-row :is(input:not([type="range"]), textarea) {
+    width: 100%;
+    min-inline-size: 0;
+    min-block-size: 44px;
+    padding: .5rem .7rem;
+  }
+  .wa2-model-dialog[data-layout="settings"] .wa2-dialog-viewport button { min-block-size: 44px; }
+
+  .wa2-dialog-viewport label {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    cursor: pointer;
+  }
+
+  .wa2-dialog-viewport label > input {
+    width: 1.2rem;
+    height: 1.2rem;
+    max-height: 100%;
+    flex: none;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .wa2-model-dialog[data-layout="settings"] label { min-block-size: 44px; }
+  .wa2-model-dialog[data-layout="settings"] input[type="checkbox"] {
+    width: 2.5rem;
+    height: 1.375rem;
+    appearance: none;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-pill);
+    background: radial-gradient(circle at .625rem 50%, var(--ice-100) .3rem, transparent .33rem), var(--dialog-track);
+  }
+  .wa2-model-dialog[data-layout="settings"] input[type="checkbox"]:checked {
+    background: radial-gradient(circle at calc(100% - .625rem) 50%, var(--on-accent) .3rem, transparent .33rem), var(--accent);
+  }
+  .wa2-model-dialog[data-layout="settings"] input[type="checkbox"]:indeterminate {
+    background: linear-gradient(var(--on-accent), var(--on-accent)) center / .65rem 2px no-repeat, var(--accent);
+  }
+
+  .wa2-trackbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+    gap: .5rem;
+    min-inline-size: 0;
+  }
+  .wa2-trackbar[data-vertical] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) max-content;
+    justify-items: center;
+  }
+  .wa2-trackbar input {
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .wa2-trackbar[data-vertical] input { writing-mode: vertical-lr; }
+  .wa2-trackbar output {
+    color: var(--muted);
+    font-size: .8125rem;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+  }
+  .wa2-trackbar:not([data-vertical]) output { min-width: 4ch; }
+
+  .wa2-setting-row input[type="range"] {
+    --range-track: linear-gradient(to right, var(--accent) 0 var(--range-fill, 0%), var(--dialog-track) var(--range-fill, 0%));
+    height: 44px;
+    appearance: none;
+    border-radius: var(--radius-control);
+    background: transparent;
+  }
+  .wa2-setting-row input[type="range"]::-webkit-slider-runnable-track {
+    height: .375rem;
+    border-radius: var(--radius-pill);
+    background: var(--range-track);
+  }
+  .wa2-setting-row input[type="range"]::-moz-range-track {
+    height: .375rem;
+    border-radius: var(--radius-pill);
+    background: var(--range-track);
+  }
+  .wa2-setting-row input[type="range"]::-webkit-slider-thumb {
+    width: 1.125rem;
+    height: 1.125rem;
+    margin-top: -.375rem;
+    appearance: none;
+    border: 1px solid var(--night-800);
+    border-radius: 50%;
+    background: var(--dialog-thumb);
+    box-shadow: 0 0 0 2px var(--night-800);
+  }
+  .wa2-setting-row input[type="range"]::-moz-range-thumb {
+    width: 1.125rem;
+    height: 1.125rem;
+    border: 1px solid var(--night-800);
+    border-radius: 50%;
+    background: var(--dialog-thumb);
+    box-shadow: 0 0 0 2px var(--night-800);
+  }
+
+  #wa2-widgets dialog button:not(:disabled):hover { background: var(--subtle); }
+  #wa2-widgets dialog button[data-default] {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  #wa2-widgets dialog button[data-default]:not(:disabled):hover { background: var(--accent-hover); }
+  #wa2-widgets dialog :disabled { opacity: .55; cursor: default; }
+
+  .wa2-message-dialog { inline-size: 27rem; padding: clamp(1rem, 5vw, 1.6rem); }
+  .wa2-message-dialog::backdrop { background: #061221b8; }
+  .wa2-message-dialog p { margin-block: .8rem 1.25rem; color: var(--muted); overflow-wrap: anywhere; }
+
+  .wa2-dialog-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: .5rem;
+  }
+  .wa2-model-actions {
+    flex: none;
+    padding: .6rem clamp(.85rem, 3.2vw, 1.5rem);
+    border-top: 1px solid var(--divider);
+  }
+  .wa2-dialog-actions > button { min-inline-size: 44px; min-block-size: 44px; }
+
+  @media (max-width: 30rem) {
+    .wa2-setting-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .wa2-setting-scale-labels { grid-column: 1; }
+  }
+  @media (hover: none), (pointer: coarse) {
+    .wa2-dialog-viewport :is(input[type="text"], input[type="password"], textarea, select) { font-size: 16px; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #wa2-widgets dialog[open] { animation: widget-arrival 160ms ease-out both; }
+    #wa2-widgets dialog button { transition: background-color 150ms ease, color 150ms ease; }
+  }
+  @media (forced-colors: active) {
+    .wa2-model-dialog[data-layout="settings"] input[type="checkbox"],
+    .wa2-setting-row input[type="range"] { appearance: auto; }
+  }
+  @keyframes widget-arrival {
+    from { opacity: .48; transform: translateY(.25rem) scale(.99); }
+    to { opacity: 1; transform: none; }
+  }
+}

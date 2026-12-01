@@ -79,8 +79,9 @@ try {
             const meter = document.querySelector('#startup-meter');
             window.samples = [];
             new MutationObserver(() => {
-                if (meter.max > 1) window.samples.push([meter.value, meter.max]);
-            }).observe(meter, {attributes:true,attributeFilter:['value','max']});
+                const {loaded, total} = meter.dataset;
+                if (Number(total) > 1) window.samples.push([Number(loaded), Number(total)]);
+            }).observe(meter, {attributes:true,attributeFilter:['data-loaded','data-total']});
         });
         await page.locator('#start-game').tap();
         if (failOnce && !warm) {

@@ -19,18 +19,41 @@ const byId = id => document.getElementById(id);
 const canvas = byId('canvas'), stage = byId('stage'), launcher = byId('launcher');
 const gameRightClick = installGameViewport(stage, canvas);
 const progress = byId('startup-progress'), meter = byId('startup-meter'), byteLabel = byId('startup-bytes');
-const mebibytes = bytes => (bytes / 1048576).toFixed(1);
-function showStartupProgress(ready, total) {
+const phaseLabel = byId('startup-phase');
+function showStartupPhase(phase, loaded, total) {
     progress.hidden = false;
-    meter.max = total;
-    meter.value = ready;
-    byteLabel.textContent = `${Math.floor(ready * 100 / total)}% · ${mebibytes(ready)} / ${mebibytes(total)} MiB`;
+    if (phaseLabel.textContent !== copy[phase]) phaseLabel.textContent = copy[phase];
+    progress.toggleAttribute('data-indeterminate', !total);
+    byteLabel.hidden = !total;
+    if (!total) {
+        meter.removeAttribute('aria-valuenow');
+        meter.removeAttribute('aria-valuetext');
+        meter.style.removeProperty('--startup-value');
+        delete meter.dataset.loaded;
+        delete meter.dataset.total;
+        byteLabel.textContent = '';
+        return;
+    }
+    const percentage = Math.floor(Math.min(loaded / total, 1) * 100);
+    const locale = document.documentElement.lang;
+    const formatPercent = new Intl.NumberFormat(locale, {style:'percent'});
+    const formatBytes = new Intl.NumberFormat(locale, {minimumFractionDigits:1, maximumFractionDigits:1});
+    const mebibytes = bytes => formatBytes.format(bytes / 1048576);
+    const label = `${formatPercent.format(percentage / 100)} · ${mebibytes(loaded)} / ${mebibytes(total)} MiB`;
+    meter.style.setProperty('--startup-value', percentage + '%');
+    meter.setAttribute('aria-valuenow', percentage);
+    meter.setAttribute('aria-valuetext', label);
+    meter.dataset.loaded = loaded;
+    meter.dataset.total = total;
+    byteLabel.textContent = label;
 }
 let noticeTimer;
 function status(message) {
     clearTimeout(noticeTimer);
     byId('status').textContent = stage.hidden ? '' : message;
-    byId('launch-notice').textContent = stage.hidden ? message : '';
+    const launchNotice = byId('launch-notice');
+    launchNotice.textContent = stage.hidden ? message : '';
+    launchNotice.toggleAttribute('data-error', !!launchNotice.textContent);
 }
 function windowNotice(message) {
     status(message);
@@ -87,18 +110,25 @@ function closeMenu(restore = dock.contains(document.activeElement)) {
 }
 function renderFullscreen({fullscreen, supported}) {
     fullscreenButton.hidden = !supported;
-    fullscreenButton.dataset.text = fullscreen ? 'exitFullscreen' : 'enterFullscreen';
-    fullscreenButton.textContent = copy[fullscreenButton.dataset.text];
+    const label = copy[fullscreen ? 'exitFullscreen' : 'enterFullscreen'];
+    byId('fullscreen-label').textContent = label;
+    fullscreenButton.title = label;
 }
+const submenuOpen = () => panel.querySelector('details[open]') !== null;
 function closeAfterLeave() {
-    if (!panel.hidden && menuInput === 'mouse' && !closeTimer) {
-        closeTimer = setTimeout(() => closeMenu(), 180);
+    if (!panel.hidden && menuInput === 'mouse' && !closeTimer && !submenuOpen()) {
+        closeTimer = setTimeout(() => {
+            closeTimer = undefined;
+            if (!submenuOpen()) closeMenu();
+        }, 180);
     }
 }
 document.addEventListener('pointermove', event => {
     if (stage.hidden || document.querySelector('dialog[open]') || event.pointerType !== 'mouse') return;
-    if (dock.contains(event.target) || event.clientY <= 20) openMenu('mouse');
-    else if (!panel.hidden && menuInput === 'mouse' && !closeTimer) closeAfterLeave();
+    if (event.clientY <= 20 || dock.contains(event.target)) {
+        if (panel.hidden) openMenu('mouse');
+        else cancelClose();
+    } else closeAfterLeave();
 }, { passive: true });
 dock.addEventListener('pointerenter', cancelClose);
 dock.addEventListener('pointerleave', closeAfterLeave);
@@ -122,9 +152,15 @@ toggle.addEventListener('touchend', event => {
 }, {passive:false});
 toggle.addEventListener('click', event => {
     if (!panel.hidden) return closeMenu();
-    openMenu(event.detail === 0 ? 'keyboard' : 'touch');
-    if (menuInput === 'keyboard') panel.querySelector('summary,button:not(:disabled)')?.focus();
+    if (event.detail === 0) openMenuFromKeyboard();
+    else openMenu('touch');
 });
+function openMenuFromKeyboard() {
+    openMenu('keyboard');
+    const controls = panel.querySelectorAll('summary,button:not(:disabled),input:not(:disabled)');
+    const first = Array.from(controls).find(control => control.getClientRects().length);
+    first?.focus({preventScroll:true});
+}
 document.addEventListener('pointerdown', event => {
     if (panel.hidden) return;
     if (menuInput === 'native' && panel.contains(event.target) && ['touch','pen'].includes(event.pointerType)) openMenu('touch');
@@ -142,13 +178,7 @@ document.addEventListener('keydown', event => {
         // SDL consumes keyboard events on the canvas. Forward only the browser
         // focus traversal key to the menu.
         event.preventDefault(); event.stopPropagation();
-        if (!panel.hidden && menuInput === 'native') {
-            openMenu('keyboard');
-            panel.querySelector('summary,button:not(:disabled)')?.focus();
-        } else {
-            closeMenu(false);
-            toggle.focus({ preventScroll: true });
-        }
+        openMenuFromKeyboard();
     } else if (event.key === 'Escape' && !panel.hidden) {
         event.preventDefault(); event.stopPropagation(); closeMenu(true);
     } else if (dock.contains(event.target)) menuInput = 'keyboard';
@@ -175,6 +205,7 @@ async function checkCatalog() {
     startButton.disabled = true;
     setButtonLabel('loading');
     status('');
+    showStartupPhase('manifestPhase');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 45000);
     try {
@@ -196,6 +227,7 @@ async function checkCatalog() {
     } finally {
         clearTimeout(timer);
         checkingCatalog = false;
+        progress.hidden = true;
         startButton.disabled = false;
     }
 }
@@ -238,9 +270,40 @@ launcher.addEventListener('submit', async event => {
     languagePicker.close();
     const tag = language.value;
     byId('settings').disabled = true;
+    status('');
     let audio, widgets, prefetch, store, enteredFactory = false, gameError, sessionEnded = false;
     let releaseSaveLock;
+    let wakeLock, wakeRequest = 0;
     const sessionEvents = new AbortController();
+    const stageVisible = () => !sessionEnded && !stage.hidden && !document.hidden;
+
+    function resumeAudio() {
+        if (stageVisible() && audio.state !== 'running' && audio.state !== 'closed') {
+            void audio.resume().catch(() => {});
+        }
+    }
+
+    async function updateWakeLock() {
+        const request = ++wakeRequest;
+        if (!stageVisible()) {
+            const previous = wakeLock;
+            wakeLock = undefined;
+            await previous?.release().catch(() => {});
+        } else if (!wakeLock && navigator.wakeLock) {
+            try {
+                const lock = await navigator.wakeLock.request('screen');
+                if (request !== wakeRequest || !stageVisible()) {
+                    await lock.release();
+                } else if (!lock.released) {
+                    wakeLock = lock;
+                    lock.addEventListener('release', () => {
+                        if (wakeLock === lock) wakeLock = undefined;
+                    }, {once:true});
+                }
+            } catch { /* Optional browser capability. */ }
+        }
+    }
+
     function protectProgress(event) {
         if (stage.hidden || sessionEnded) return;
         event.preventDefault();
@@ -270,6 +333,7 @@ launcher.addEventListener('submit', async event => {
         if (sessionEnded) return;
         sessionEnded = true;
         sessionEvents.abort();
+        void updateWakeLock();
         prefetch?.dispose();
         store?.stopMediaReadAhead();
         const audioClosed = audio && audio.state !== 'closed' ? audio.close().catch(() => {}) : Promise.resolve();
@@ -306,17 +370,18 @@ launcher.addEventListener('submit', async event => {
         const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!Audio) throw new Error(copy.audio);
         audio = new Audio();
+        if (!audio.audioWorklet || typeof globalThis.AudioWorkletNode !== 'function') throw new Error(copy.audioWorklet);
         setButtonLabel('preparing');
-        status(copy.loadRuntime);
+        showStartupPhase('runtimePhase');
         const manifest = gameLanguageManifest(catalog, tag);
         const [createGame, output] = await prepareRuntime(audio, holdSaveLock);
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
-        status(copy.loadOpening);
+        showStartupPhase('openingPhase');
         const startupCache = await loadStartupBundles(catalog, {
             indexUrl: new URL('./startup/index.json', import.meta.url),
             onProgress: ({loaded, total}) => {
-                if (total > 0) showStartupProgress(loaded, total);
+                if (total > 0) showStartupPhase('openingPhase', loaded, total);
             }
         });
         const localWithoutBundles = localDevelopment && startupCache.reason === 'index-missing';
@@ -346,10 +411,20 @@ launcher.addEventListener('submit', async event => {
         document.addEventListener('visibilitychange', () => {
             prefetch?.setVisible(!document.hidden);
             updateMute();
+            resumeAudio();
+            void updateWakeLock();
         }, {signal});
+        // Mouse activates on pointerdown. Touch and pen activate on pointerup.
+        canvas.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse') resumeAudio();
+        }, {capture:true, signal});
+        canvas.addEventListener('pointerup', event => {
+            if (event.pointerType !== 'mouse') resumeAudio();
+        }, {capture:true, signal});
         muteBackground.addEventListener('change', () => {
             updateMute();
             try { localStorage.setItem(mutePreference, muteBackground.checked ? '1' : '0'); } catch { /* Optional preference. */ }
+            if (menuInput === 'touch') closeMenu(true);
         }, {signal});
         fullscreenButton.addEventListener('click', () => {
             closeMenu(true);
@@ -361,6 +436,7 @@ launcher.addEventListener('submit', async event => {
         progress.hidden = true;
         byId('launch-screen').hidden = true;
         stage.hidden = false;
+        void updateWakeLock();
         window.addEventListener('beforeunload', protectProgress, {signal});
         canvas.focus({ preventScroll: true });
         status(copy.loadGame);

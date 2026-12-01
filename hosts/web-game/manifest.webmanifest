@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "WHITE ALBUM 2",
+  "short_name": "WA2",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0c1524",
+  "theme_color": "#0c1524",
+  "icons": [
+    {"src": "./app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "./app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+    {"src": "./app-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}

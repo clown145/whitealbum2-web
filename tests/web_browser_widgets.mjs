@@ -14,7 +14,7 @@ const styles = await readFile(new URL('../hosts/web-game/game.css', import.meta.
 const engine = process.env.WEBKIT === '1' ? webkit : chromium;
 const browser = await engine.launch({ headless: true, ...(engine === chromium && {executablePath: process.env.CHROME_BIN || undefined}) });
 try {
-  const page = await browser.newPage({viewport:{width:844,height:390},isMobile:true,hasTouch:true});
+  const page = await browser.newPage({viewport:{width:844,height:390},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
   await page.setContent('<meta name="viewport" content="width=device-width"><div id="stage"><section id="wa2-widgets"></section></div>');
   await page.addStyleTag({content:styles});
   const result = await page.evaluate(async source => {
@@ -58,7 +58,11 @@ try {
     const sliderFocus = document.activeElement === slider;
     const sliderHeight = slider.getBoundingClientRect().height;
     const modelDialog = mount.querySelector('.wa2-model-dialog');
-    const appearance = node => [getComputedStyle(node).colorScheme, getComputedStyle(node).backgroundColor];
+    const appearance = node => {
+      const style = getComputedStyle(node);
+      return [style.colorScheme, style.backgroundColor,
+        style.backdropFilter || style.getPropertyValue('-webkit-backdrop-filter')];
+    };
     const modelAppearance = appearance(modelDialog);
     const modelBounds = modelDialog.querySelector('.wa2-dialog-viewport > div').getBoundingClientRect();
     model.controls[1].text = edit.value;
@@ -102,7 +106,9 @@ try {
   assert.equal(result.orientation, 'vertical');
   assert(result.sliderHeight >= 24);
   assert(result.answerHeight >= 44);
-  assert.deepEqual(result.modelAppearance, ['dark','rgb(25, 35, 50)']);
+  assert.equal(result.modelAppearance[0], 'dark');
+  assert.match(result.modelAppearance[1], /(?:\/|,)\s*0\.9\d*\)/);
+  assert.match(result.modelAppearance[2], /blur\(18px\).*saturate\(1\.4\)/);
   assert.deepEqual(result.modalAppearance, result.modelAppearance);
   assert.deepEqual(result.modelBounds, [160, 120]);
   assert.deepEqual(result.answers, [7, 2, -1]);
@@ -114,6 +120,90 @@ try {
     [3,7,0,0,0,8,8,''], [0,7,0x114,0x80008,108,0,0,''],
     [0,7,0x111,1,101,0,0,''], [0,7,0x10,0,0,0,0,''], [0,9,0x111,42,0,0,0,''],
   ]);
+  // Exercise both known slider templates with synthetic captions and values.
+  for (const [viewport, volume] of [[{width:844,height:390}, true], [{width:320,height:568}, false]]) {
+    await page.setViewportSize(viewport);
+    const settings = await page.evaluate(async ({source, volume}) => {
+      const {createBrowserWidgets} = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
+      const mount = document.querySelector('#wa2-widgets');
+      const ui = createBrowserWidgets(mount, undefined, volume ? 'ja-JP' : 'uk-UA');
+      const events = [];
+      ui.connect((...args) => events.push(args));
+      const common = { type: '#128', style: 0, visible: true, enabled: true, check: 0, items: [], selection: -1,
+        minimum: 10, maximum: 210, position: 110, text: '' };
+      const control = (token, id, type, style, bounds, text) => ({ ...common, token, id, type, style, bounds, text });
+      const model = { title: 'Localized settings', width: 250, height: 119, visible: true, controls: [
+        control(201, 1, '#128', 1, [140, 102, 48, 14], 'OK'),
+        control(202, 2, '#128', 0, [193, 102, 48, 14], 'Cancel'),
+        control(203, 0xffffffff, '#130', 0, [101, 3, 12, 8], 'Min'),
+        control(204, 0xffffffff, '#130', 0, [226, 3, 16, 8], 'Max'),
+      ] };
+      for (let i = 0; i < 4; ++i) {
+        const y = 15 + i * 20;
+        model.controls.push(control(211 + i, 1005 + i, 'msctls_trackbar32', 9, [100, y, 144, 12], ''));
+        model.controls.push(control(221 + i, volume ? 1010 + i : 0xffffffff,
+          volume ? '#128' : '#130', volume ? 3 : 0, [5, y + 4, 97, 8], `Label ${i}`));
+      }
+      ui.create(23, model);
+      const dialog = mount.querySelector('.wa2-model-dialog');
+      const viewport = dialog.querySelector('.wa2-dialog-viewport');
+      const slider = dialog.querySelector('input[type=range]');
+      const first = slider.closest('.wa2-setting-row');
+      const actions = dialog.querySelector('.wa2-model-actions');
+      const value = () => [slider.nextElementSibling.textContent, slider.getAttribute('aria-valuetext'),
+        slider.style.getPropertyValue('--range-fill')];
+      const initial = value();
+      const focus = () => slider === document.activeElement;
+      ui.focus(211);
+      slider.value = '-100';
+      slider.dispatchEvent(new Event('input'));
+      const minimum = value();
+      slider.value = '999';
+      slider.dispatchEvent(new Event('change'));
+      const maximum = value();
+      model.controls[4].position = 142;
+      ui.update(23, model);
+      const updated = value();
+      const keptFocus = focus();
+      const named = slider.getAttribute('aria-label');
+      if (volume) first.querySelector('input[type=checkbox]').click();
+      model.controls[4].maximum = model.controls[4].minimum = model.controls[4].position = 12;
+      ui.update(23, model);
+      const constant = value();
+      const geometry = dialog.getBoundingClientRect();
+      const values = {
+        layout: dialog.dataset.layout, rowDisplay: getComputedStyle(first).display,
+        scale: dialog.querySelector('.wa2-setting-scale').textContent,
+        hasCheck: !!first.querySelector('input[type=checkbox]'),
+        height: slider.getBoundingClientRect().height, actionHeight: actions.firstElementChild.getBoundingClientRect().height,
+        fits: geometry.left >= 0 && geometry.right <= innerWidth && geometry.top >= 0 && geometry.bottom <= innerHeight &&
+          viewport.scrollWidth <= viewport.clientWidth + 1,
+        initial, minimum, maximum, updated, constant, keptFocus, named,
+      };
+      actions.firstElementChild.click();
+      return {...values, events, destroyed: (ui.destroy(23), mount.querySelector('dialog') === null)};
+    }, {source, volume});
+    assert.equal(settings.layout, 'settings');
+    assert.equal(settings.rowDisplay, 'grid');
+    assert.equal(settings.scale, 'MinMax');
+    assert.equal(settings.hasCheck, volume);
+    assert(settings.height >= 44);
+    assert(settings.actionHeight >= 44);
+    assert(settings.fits);
+    assert(settings.keptFocus);
+    assert(settings.destroyed);
+    assert.equal(settings.named, 'Label 0');
+    for (const [key, text] of [['initial','50%'], ['minimum','0%'], ['maximum','100%'], ['updated','66%'], ['constant','0%']]) {
+      assert.deepEqual(settings[key], [text, text, text]);
+    }
+    assert.deepEqual(settings.events, [
+      [3,23,0,0,0,1005,10,''], [0,23,0x114,0xA0005,211,0,0,''],
+      [3,23,0,0,0,1005,210,''], [0,23,0x114,0xD20008,211,0,0,''],
+      ...(volume ? [[4,23,0,0,0,1010,1,''], [0,23,0x111,1010,221,0,0,'']] : []),
+      [0,23,0x111,1,201,0,0,''],
+    ]);
+  }
+  await page.setViewportSize({width:844,height:390});
   const localized = await page.evaluate(async source => {
     const {createBrowserWidgets} = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
     const mount = document.body.appendChild(document.createElement('div'));
@@ -244,7 +334,11 @@ try {
   const fitButton = page.getByRole('button',{name:/适应窗口（最大化）/});
   async function checked(item,expected) {
     assert(await item.isVisible());
-    assert.equal((await item.textContent()).trimStart().startsWith('✓'),expected,await item.textContent());
+    const icon = item.locator('svg.wa2-menu-check');
+    assert.equal(await icon.count(),1);
+    assert.equal(await icon.getAttribute('aria-hidden'),'true');
+    assert.equal(await icon.getAttribute('hidden') === null,expected,await item.textContent());
+    assert.equal(await item.getAttribute('data-checked') !== null,expected);
   }
   async function appearance(full,supportsFull=true) {
     await inMode(full);
@@ -281,6 +375,8 @@ try {
   await coldStart('observed-start',supported);
   await coldStart('saved',supported);
   const entries = await page.locator('nav :is(button,summary)').allTextContents();
+  assert.equal(await page.locator('nav summary .wa2-menu-icon[aria-hidden=true]').count(),3);
+  assert.equal(await page.locator('nav summary .wa2-menu-chevron[aria-hidden=true]').count(),3);
   assert(!entries.some(text => /帮助|运行环境|版本信息|Leaf|D3D|纹理插值|垂直同步|渲染目标|Exit|1024|800|窗口模式/.test(text)), entries.join(', '));
   assert.equal(await page.locator('nav hr').count(),0);
   assert.equal(await page.locator('nav button').filter({hasText:'Return to title'}).count(),1);
@@ -336,7 +432,7 @@ try {
   await commands([40004,40004]); await appearance(false,false);
   assert.equal(await page.evaluate(()=>window.winTest.requests),0);
   assert(await page.evaluate(()=>window.winTest.notices.some(note=>note.includes('不支持全屏'))));
-  console.log('Passed filtered RT_MENU, four menu languages, dark dialogs and slider values, fit-window startup, ordinary input, and unavailable fullscreen.' +
+  console.log('Passed filtered RT_MENU, four menu languages, dark coordinate and responsive settings dialogs, slider values and bounds, fit-window startup, ordinary input, and unavailable fullscreen.' +
     (supported ? ' Real fullscreen entry, browser exit, Alt+Enter, OPTIONS and request denial passed.' :
       ' This browser reported element fullscreen unavailable.'));
 } finally {

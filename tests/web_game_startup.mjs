@@ -54,6 +54,7 @@ try {
                 await page.goto(site.href);
                 await page.locator('#launcher button[type=submit]').click();
             })()]);
+            assert.equal(await page.evaluate(() => globalThis.crossOriginIsolated), true);
             assert.ok(result.first && Number.isFinite(result.first.elapsedMs));
             if (run === 'cold') assert.ok((bundles > 0 && bundleBytes > 0) || (requests > 0 && bytes > 0),
                 'Cold startup must read startup bundles or PAK ranges');

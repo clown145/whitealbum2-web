@@ -50,6 +50,7 @@
 /res/
 /Wa2Res/
 **/build/
+**/node_modules/
 **/.gradle/
 **/.wrangler/
 **/__pycache__/

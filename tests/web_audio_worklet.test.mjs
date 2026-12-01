@@ -23,9 +23,13 @@ test('AudioWorklet ring primes, publishes accurate counts and survives pause, wr
     globalThis.AudioWorkletNode = Node;
     try {
         const context = new EventTarget();
-        Object.assign(context, { state: 'running', sampleRate: 100, destination: {},
+        Object.assign(context, { state: 'running', sampleRate: 100, currentTime: 1, destination: {},
             createGain: () => masterGain, audioWorklet: { async addModule() {} } });
-        const masterGain = { gain: { value: 1 }, connect(destination) { assert.equal(destination, context.destination); } };
+        const gainChanges = [];
+        const masterGain = {
+            gain: { value: 1, setTargetAtTime(...change) { gainChanges.push(change); } },
+            connect(destination) { assert.equal(destination, context.destination); }
+        };
         const output = await createWorkletOutput(context);
         const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared: true });
         const heap = memory.buffer, words = new Uint32Array(heap), samples = new Float32Array(heap, 128, 8);
@@ -51,13 +55,15 @@ test('AudioWorklet ring primes, publishes accurate counts and survives pause, wr
         write([.25, .5, 1]);
         memory.grow(1);
         output.setMuted(true);
-        assert.equal(masterGain.gain.value, 0);
+        assert.deepEqual(gainChanges, [[0, 1, .018]]);
+        assert.equal(masterGain.gain.value, 1);
         assert.equal(context.state, 'running');
         assert.deepEqual(node.quantum(4), expected([.25,.5],[-.25,-.5]));
         const mutedStats = output.stats();
         assert.equal(mutedStats.renderedFrames, 2);
+        context.currentTime = 1.05;
         output.setMuted(false);
-        assert.equal(masterGain.gain.value, 1);
+        assert.deepEqual(gainChanges, [[0, 1, .018], [1, 1.05, .018]]);
         output.pause(id, true);
         assert.deepEqual(node.quantum(6), expected([0,0],[0,0]));
         output.pause(id, false);
