@@ -49,5 +49,6 @@ probe.complete=data=>{
         viewport:[innerWidth,innerHeight],insets:[stage.paddingTop,stage.paddingRight,stage.paddingBottom,stage.paddingLeft].map(parseFloat),
         screen:[screen.width,screen.height],backing:[canvas.width,canvas.height],dpr:devicePixelRatio};
 };
-create({canvas,onAbort:reason=>{probe.error=String(reason);},onExit:code=>{probe.exit=code;},
+create({canvas,wa2Widgets:{connect(){},disconnect(){}},
+    onAbort:reason=>{probe.error=String(reason);},onExit:code=>{probe.exit=code;},
     printErr:line=>console.error(line)}).catch(e=>{probe.error=String(e);});

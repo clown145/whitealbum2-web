@@ -66,7 +66,8 @@ export async function checkMobilePlay(page) {
 
     await page.setViewportSize({width:844,height:390}); await insets(0,22,21,47);
     box = await canvas.boundingBox();
-    near(box.width,369*16/9); near(box.height,369); near(box.x,47+(844-47-22-box.width)/2);
+    near(box.width,369*16/9); near(box.height,369);
+    near(box.x-47,844-22-(box.x+box.width));
     assert(!await hint.isVisible());
     const panel = page.locator('#menu-panel');
     const edgeBox = await edge.boundingBox();
@@ -151,4 +152,26 @@ export async function checkMobilePlay(page) {
     await page.waitForFunction(() => parseFloat(document.querySelector('#stage').style.getPropertyValue('--visible-width')) >= 843);
     frame=await dialog.boundingBox(); assert(frame.x>=47 && frame.x+frame.width<=844-22+1 && frame.y+frame.height<=390-21+1, JSON.stringify(frame));
     await page.evaluate(()=> window.fixture.wa2Widgets.destroy(17));
+
+    // An 832×468 safe area fits the picture exactly even with uneven insets.
+    await page.setViewportSize({width:901,height:489});
+    const checkLandscapeEdges = async () => {
+        const picture = await canvas.boundingBox();
+        near(picture.x,47); near(picture.x+picture.width,901-22);
+        near(picture.y,0); near(picture.y+picture.height,489-21);
+    };
+    await checkLandscapeEdges();
+    const startupCommand = await page.evaluate(() => {
+        const widgets = window.fixture.wa2Widgets;
+        const entry = (id, state = 0) => ({id,state,type:0,text:String(id),children:[]});
+        // Simulate the old 800×450 preference being published before the
+        // presentation device is created. This sends no input to the canvas.
+        window.lastCommand = null;
+        widgets.menu(1,[entry(40004),entry(40061,8)]);
+        const before = window.lastCommand;
+        widgets.presentationMode(true);
+        return [before,window.lastCommand];
+    });
+    assert.deepEqual(startupCommand,[null,40004]);
+    await checkLandscapeEdges();
 }

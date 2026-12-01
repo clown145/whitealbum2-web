@@ -583,7 +583,9 @@ try {
     }), 'language');
     await japanese.context().close();
 
-    const touch = await pageFor({ locale:'ja-JP', viewport:{width:390,height:844}, deviceScaleFactor:2, hasTouch:true, isMobile:true });
+    // Measure the settled touch targets independently of the dock's entry animation.
+    const touch = await pageFor({ locale:'ja-JP', viewport:{width:390,height:844}, deviceScaleFactor:2,
+        hasTouch:true, isMobile:true, reducedMotion:'reduce' });
     await touch.addInitScript(() => Object.defineProperty(document, 'fullscreenEnabled', {value:false}));
     await touch.goto(url);
     await touch.getByRole('button', {name:'ゲームを始める'}).waitFor();

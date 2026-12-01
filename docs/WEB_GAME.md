@@ -28,7 +28,9 @@ python3 scripts/build_web_title_art.py --resources build/web-local-paks --output
 
 Android 系统 WebView 默认不开放 `SharedArrayBuffer` 等需要跨源隔离的接口。选用系统内核的浏览器或应用内浏览器可能在 HTTPS 站点上也无法启动游戏。遇到跨源隔离或共享内存提示时，可复制网址到独立 Chrome 的普通标签页打开。自行部署时也请检查页面的 COOP/COEP 响应头。[Android WebView 接口文档](https://developer.android.com/reference/androidx/webkit/Profile#setCrossOriginIsolatedAllowlist(java.util.Set%3Cjava.lang.String%3E))
 
-游戏默认以 1280×720 内部窗口模式启动，按 16:9 铺满浏览器安全区内能容纳的最大区域。手机转屏后会重新计算画面和触摸坐标。单指轻点或拖动对应左键，双指轻点在两指中间触发右键，顶部“游戏右键”按钮作用在最近的触摸位置。舞台、工具栏和游戏对话框统一采用深色主题。已识别的滑块设置对话框按行排版，滑块右侧显示当前数值。其他控件模板沿用程序提供的坐标，内容过高时可滚动至确认按钮。
+游戏默认以 1280×720 内部窗口模式启动。Win32 屏幕尺寸和 Direct3D 显示模式共用 SDL 的 1280×720 虚拟桌面，开场影片和游戏画面按 16:9 铺满浏览器安全区内能容纳的最大区域。横屏安全区比 16:9 更宽时，等比画面在安全区内左右居中。手机转屏后会重新计算画面和触摸坐标。单指轻点或拖动对应左键，双指轻点在两指中间触发右键，顶部“游戏右键”按钮作用在最近的触摸位置。舞台、工具栏和游戏对话框统一采用深色主题。已识别的滑块设置对话框按行排版，滑块右侧显示当前数值。其他控件模板沿用程序提供的坐标，内容过高时可滚动至确认按钮。
+
+复核横屏画面时，可在已配置的构建树中执行 `nice -n 10 cmake --build build/web-game --target web-present-check --parallel 1`，再运行 `node tests/web_game_present/browser.mjs build/web-game/present-check` 和 `node tests/web_game_layout.mjs`。前者用合成图案读取 SDL 交换后的 WebGL 缓冲边缘，后者用合成宿主检查手机转屏、安全区和旧版窗口设置。
 
 支持网页全屏的浏览器可通过顶部全屏图标、画面设置、Alt+Enter 或游戏内 OPTIONS 切换。用系统手势或 Esc 退出全屏后，画面回到适应窗口状态，顶部按钮和菜单随之更新。不提供元素全屏的浏览器会隐藏顶部快捷按钮。
 

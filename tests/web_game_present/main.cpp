@@ -2,7 +2,9 @@
 // backend and the shared frame, movie and pointer coordinate transforms.
 #include "../../platform/render/frame_layout.hpp"
 #include "../../platform/render/movie_layout.hpp"
+#include "../../platform/window/native_widgets.hpp"
 #include "../../platform/window/pointer_coordinates.hpp"
+#include "../../platform/window/system_metrics.hpp"
 #include <SDL.h>
 #include <GLES3/gl3.h>
 #include <emscripten/em_asm.h>
@@ -58,6 +60,7 @@ int main() {
         SDL_GL_SetSwapInterval(0);
         const auto source=createPattern();
         FixtureSurface host;
+        const auto widgets=wa2::window::native_widgets();
         MAIN_THREAD_EM_ASM({window.probe.ready=true;});
         for(;;) {
             SDL_Event event;
@@ -82,9 +85,12 @@ int main() {
             const auto game=layout_frame(1280,720,{0,0,1280,720},{},host.client_viewport(1,dw,dh));
             if(!game)throw std::runtime_error("invalid game frame layout");
             draw(window,source,game->destination,dh);
-            // With fullscreen saved, the guest obtains its client size from
-            // the display mode before assigning the movie destination.
-            host.client={mode.w,mode.h};
+            // Pair the fullscreen client chosen from Win32 metrics with a
+            // movie destination based on the D3D display mode.
+            const auto screen_metric=[&](int index){
+                return widgets->system_metric(index).value_or(*wa2::window::surface_metric(index,0,0,mode.w,mode.h));
+            };
+            host.client={screen_metric(0),screen_metric(1)};
             wa2::movie::VideoFrame frame; frame.width=1280;frame.height=720;
             MovieView view;view.source={0,0,frame.width,frame.height};view.destination={0,0,mode.w,mode.h};
             const auto movie=layout_movie(frame,view,host.client_viewport(1,dw,dh));
@@ -92,8 +98,8 @@ int main() {
             const auto& d=movie->destination;
             draw(window,source,{int(std::lround(d[0])),int(std::lround(d[1])),
                 int(std::lround(d[0]+d[2])),int(std::lround(d[1]+d[3]))},dh);
-            MAIN_THREAD_EM_ASM({window.probe.complete({logical:[$0,$1],drawable:[$2,$3],desktop:[$4,$5],usable:[$6,$7]});},
-                ww,wh,dw,dh,mode.w,mode.h,usable.w,usable.h);
+            MAIN_THREAD_EM_ASM({window.probe.complete({logical:[$0,$1],drawable:[$2,$3],desktop:[$4,$5],usable:[$6,$7],screenMetrics:[$8,$9]});},
+                ww,wh,dw,dh,mode.w,mode.h,usable.w,usable.h,host.client[0],host.client[1]);
         }
         SDL_GL_DeleteContext(context);SDL_DestroyWindow(window);SDL_Quit();return 0;
     }catch(const std::exception& error){

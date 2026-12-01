@@ -32,8 +32,9 @@ try{
     browser=process.env.WEBKIT==='1'?await webkit.launch():await chromium.launch({
         executablePath:process.env.CHROME_BIN||undefined,args:['--enable-unsafe-swiftshader']});
     const portrait={width:390,height:844},landscape={width:844,height:390};
+    const widthLimited={width:844,height:475};
     for(const [dpr,landscapeStart] of [[2.75,false],[3,false],[4,false],[3,true]]){
-        const context=await browser.newContext({viewport:landscapeStart?landscape:portrait,deviceScaleFactor:dpr,isMobile:true,hasTouch:true});
+        const context=await browser.newContext({viewport:landscapeStart?widthLimited:portrait,deviceScaleFactor:dpr,isMobile:true,hasTouch:true});
         try{
             const page=await context.newPage();let pageError;
             page.on('pageerror',e=>{pageError=e;});
@@ -59,10 +60,11 @@ try{
                 check(Math.abs(row.logical[0]-w)<1.01 && Math.abs(row.logical[1]-h)<1.01,'SDL logical size vs CSS');
                 check(row.backing.every((n,i)=>Math.abs(n-[w,h][i]*dpr)<=1),'backing store vs CSS × DPR');
                 check(row.desktop.join() === '1280,720' && row.usable.join() === '1280,720','guest display and usable bounds');
+                check(row.screenMetrics.join() === row.desktop.join(),'guest screen metrics vs display mode');
                 check(Math.abs(row.touch[0]-1280*.73)<8 && Math.abs(row.touch[1]-720*.24)<8,'SDL touch vs source coordinates');
                 for(const [i,frame] of row.frames.entries()){
                     const [width,height]=frame.buffer,[left,low,paintWidth,paintHeight]=frame.painted;
-                    const edge=Math.ceil(dpr)+1;
+                    const edge=2; // The CSS-to-physical and aspect fits round independently.
                     check(row.drawable.join()===frame.buffer.join(),'SDL drawable vs GL buffer');
                     check(left<=edge && low<=edge && width-left-paintWidth<=edge && height-low-paintHeight<=edge
                         && frame.colors.join()==='1,2,4,3',i?'saved-fullscreen movie coverage':'windowed game coverage');
@@ -71,6 +73,13 @@ try{
             }
             const start=landscapeStart?'landscape':'portrait',end=landscapeStart?'portrait':'landscape';
             await capture(start+'/open',1);await capture(start+'/guest-1280',2);
+            await page.setViewportSize(widthLimited);
+            await page.waitForFunction(() => {
+                const canvas=document.querySelector('#canvas'),box=canvas.getBoundingClientRect();
+                return Math.abs(canvas.width-box.width*devicePixelRatio)<=1 &&
+                    Math.abs(canvas.height-box.height*devicePixelRatio)<=1;
+            });
+            await capture('landscape/full-width',1);
             await page.setViewportSize(landscapeStart?portrait:landscape);
             await page.locator('#stage').evaluate((stage,portraitNow)=>{
                 // Synthetic notch and home indicator belong outside the picture.
