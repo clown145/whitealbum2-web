@@ -11,9 +11,9 @@ import { checkMobilePlay } from './web_mobile_play.mjs';
 const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
 const assets = new Map(Object.entries({
     '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
-    '/winter-studio.webp': 'hosts/web-game/winter-studio.webp',
+    '/launcher-text.mjs': 'hosts/web-game/launcher-text.mjs',
     '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
-    ...Object.fromEntries(['window-menu', 'game-viewport', 'startup-bundles', 'bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
+    ...Object.fromEntries(['window-menu', 'widget-labels', 'game-language', 'game-viewport', 'startup-bundles', 'bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
         'story-prefetch', 'story-prediction'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
 }));
 const fakeModule = `export default async function(options) {
@@ -38,21 +38,28 @@ const fakeModule = `export default async function(options) {
     options.wa2HostEvent('frame','1');
 }`;
 const manifestRequests = [];
+// Two solid colors encoded as 752×448 and 1280×856 WebPs. No game files required.
+const titleArt = new Map([
+    ['/title-logo.webp', Buffer.from('UklGRjIAAABXRUJQVlA4TCYAAAAv78JvAAfQiyaUpf8BAUnS//2BEf3P+M9//vOf//znP//5z/8RAQ==','base64')],
+    ['/title-background.webp', Buffer.from('UklGRlIAAABXRUJQVlA4TEUAAAAv/8TVAAdQ+8pXv/8BAUnS//9hRP8z/vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+/xEA','base64')]
+]);
+const fixtureFile = path => ({ path, size:1, etag:'"fixture"', url:'./' + path });
+const fixtureFiles = ['grp.pak','ck-gal.pak','fon.pak','script.pak','fnt.pak'].map(fixtureFile);
 const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Content-Type', path.endsWith('.mjs') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : path.endsWith('.webp') ? 'image/webp' : 'text/html; charset=utf-8');
     if (assets.has(path)) return res.end(await readFile(assets.get(path)));
+    if (titleArt.has(path)) return res.end(titleArt.get(path));
+    if (path === '/winter-studio.webp') return res.end(titleArt.get('/title-background.webp'));
     if (path === '/wa2-game.mjs') return res.end(fakeModule);
     if (path === '/audio-device.mjs') return res.end('export async function createWorkletOutput() {return {stats(){return {}}}}');
     if (path === '/local/manifest.json' || path === '/assets/manifest.json') {
         const first = !manifestRequests.includes(req.url);
         manifestRequests.push(req.url);
         if (first && path === '/local/manifest.json') return res.writeHead(503).end();
-        return res.end(JSON.stringify({ version: 1, files: [
-            { path: 'dummy.pak', size: 1, etag: '"fixture"', url: './dummy.pak' }
-        ] }));
+        return res.end(JSON.stringify({ version: 1, files: fixtureFiles }));
     }
     res.writeHead(404).end();
 });
@@ -86,27 +93,53 @@ try {
     const override = '/local/manifest.json?signature=private-copied-only';
     await page.goto(url + '/?manifest=' + encodeURIComponent(override));
     assert.equal(await page.locator('#launcher input').count(), 0);
+    const start = page.locator('#start-game'), language = page.locator('#language');
+    await page.getByRole('button', {name:'重新检查资源'}).waitFor();
+    assert.deepEqual(manifestRequests,[override]);
+    assert.match(await page.locator('#launch-notice').textContent(), /503/);
+    assert(await language.isDisabled());
+    assert(!await page.evaluate(() => !!window.fixture));
+    await start.click();
+    await page.getByRole('button', {name:'开始游戏'}).waitFor();
+    assert.deepEqual(manifestRequests,[override,override]);
+    assert(!await page.evaluate(() => !!window.fixture));
+    const languageChoices = () => language.locator('option').evaluateAll(options => options.map(option => option.value));
+    assert.deepEqual(await languageChoices(), ['zh-CN','ja-JP']);
+    const logo = page.locator('#game-title.has-art img');
+    await logo.waitFor();
+    const background = page.locator('.title-scene.has-art #scene-art');
+    await background.waitFor();
+    assert.deepEqual(await logo.evaluate(img => [img.naturalWidth,img.naturalHeight]), [752,448]);
+    assert.deepEqual(await background.evaluate(img => [img.naturalWidth,img.naturalHeight]), [1280,856]);
+    assert(!await page.locator('.title-type').isVisible());
     for (const [width,height] of [[1440,900],[960,640],[620,850],[390,844],[320,568]]) {
         await page.setViewportSize({width,height});
-        const cover = page.locator('.sleeve img'), start = page.locator('#start-game'), language = page.locator('#language');
-        assert.equal(await cover.evaluate(img => img.complete && img.naturalWidth === 904), true);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        const scene = await page.locator('.title-scene').boundingBox();
+        const title = await logo.boundingBox(), controls = await page.locator('.launch-controls').boundingBox();
+        assert(scene && title && controls);
+        assert(title.width > 100 && title.height > 50 && title.x >= scene.x - 1 && title.x + title.width <= scene.x + scene.width + 1);
         for (const control of [start,language]) {
             const rect = await control.boundingBox();
-            assert(rect.x>=0 && rect.y>=0 && rect.x+rect.width<=width+1 && rect.y+rect.height<=height+1);
+            assert(rect && rect.height >= 44 && rect.x>=0 && rect.y>=0 && rect.x+rect.width<=width+1 && rect.y+rect.height<=height+1,
+                JSON.stringify({width,height,rect}));
+            assert(rect.x >= controls.x - 1 && rect.y >= controls.y - 1 && rect.x + rect.width <= controls.x + controls.width + 1 &&
+                rect.y + rect.height <= controls.y + controls.height + 1);
+            assert(await control.evaluate(el => {
+                const box = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+            }));
         }
-        const art = await cover.boundingBox(), title = await page.locator('#game-title').boundingBox();
-        if (width>704) assert(title.x+title.width<=art.x+1);
-        else assert(art.y+art.height<title.y);
     }
-    assert.equal(manifestRequests.length, 0);
     await page.setViewportSize({width:960,height:640});
-    await page.locator('#launcher button').click();
-    await page.waitForFunction(() => !document.querySelector('#settings').disabled && document.querySelector('#launch-notice').textContent);
-    assert.match(await page.locator('#launch-notice').textContent(), /503/);
-    await page.locator('#language').selectOption('ja-JP');
-    await page.locator('#launcher button').click();
+    await language.selectOption('ja-JP');
+    assert.equal(await page.locator('html').getAttribute('lang'), 'ja-JP');
+    assert.equal(await page.locator('label[for="language"] [data-text="language"]').textContent(), 'ゲームの言語');
+    assert.equal(await page.locator('#menu-toggle').textContent(), 'ゲームメニュー');
+    assert.equal(await page.locator('#canvas').getAttribute('aria-label'), 'ゲーム画面');
+    await page.getByRole('button', {name:'ゲームを始める'}).click();
     await page.waitForFunction(() => !!window.fixture);
+    assert.deepEqual(await page.evaluate(() => window.fixture.arguments), ['--language', 'ja-JP']);
     assert.deepEqual(manifestRequests,[override,override]);
     assert(!await page.locator('#launch-screen').isVisible());
     assert(!await page.locator('#status').isVisible());
@@ -120,6 +153,8 @@ try {
     await page.mouse.move(30, 3);
     await page.locator('#menu-panel').waitFor({state:'visible'});
     assert.equal(await page.locator('#game-menus nav > details').count(), 4);
+    assert.deepEqual(await page.locator('#game-menus nav > details > summary').allTextContents(),
+        ['画面設定','環境設定','システム','ヘルプ']);
     await page.locator('#game-menus summary').first().click();
     const leaf = page.locator('nav button').first();
     await leaf.hover();
@@ -158,13 +193,15 @@ try {
     await page.locator('#open-settings').click();
     await nativeBar(page,'show');
     assert(!await desktopPanel.isVisible());
-    await page.getByRole('button', {name:'No', exact:true}).click();
+    await page.getByRole('button', {name:'いいえ', exact:true}).click();
     assert(!await page.locator('#launch-screen').isVisible());
     await page.waitForFunction(() => document.activeElement === document.querySelector('#canvas'));
     await openByKeyboard();
     await page.locator('#open-settings').click();
-    await Promise.all([page.waitForNavigation(),page.getByRole('button',{name:'Yes',exact:true}).click()]);
+    await Promise.all([page.waitForNavigation(),page.getByRole('button',{name:'はい',exact:true}).click()]);
+    await page.getByRole('button', {name:'ゲームを始める'}).waitFor();
     assert.equal(await page.locator('#language').inputValue(),'ja-JP');
+    assert.equal(await page.locator('html').getAttribute('lang'),'ja-JP');
     assert.equal(await page.evaluate(async () => {
         const root = await navigator.storage.getDirectory();
         const handle = await root.getFileHandle('fixture-save');
@@ -176,7 +213,12 @@ try {
     assert(!JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes('private'));
 
     const touch = await pageFor({ viewport:{width:390,height:844}, deviceScaleFactor:2, hasTouch:true, isMobile:true });
+    await touch.addInitScript(() => localStorage.setItem('wa2-language', 'en-US'));
     await touch.goto(url);
+    await touch.getByRole('button', {name:'开始游戏'}).waitFor();
+    assert.equal(await touch.locator('#language').inputValue(),'zh-CN');
+    assert.equal(await touch.locator('html').getAttribute('lang'),'zh-CN');
+    assert.equal(await touch.locator('#language option[value="en-US"]').count(),0);
     assert(await touch.locator('#touch-menu-hint').isVisible());
     await touch.locator('#launcher button').tap();
     await touch.waitForFunction(() => !!window.fixture);
@@ -224,6 +266,7 @@ try {
     assert(!await panel.isVisible());
     await checkMobilePlay(touch);
     const production = await pageFor({viewport:{width:1024,height:720},ignoreHTTPSErrors:true});
+    await production.addInitScript(() => localStorage.setItem('wa2-language', 'uk-UA'));
     // The fully qualified localhost name resolves to the real loopback server
     // and falls outside the launcher's three explicit development hosts.
     // WebKit needs HTTPS and real response headers for this origin to be isolated.
@@ -238,14 +281,31 @@ try {
     await production.route('https://example.invalid/**', route => { external.push(new URL(route.request().url()).origin); return route.abort(); });
     await production.goto(deployedOrigin + '/?manifest=https%3A%2F%2Fexample.invalid%2Fprivate.json&keep=1#anchor');
     await production.waitForURL(deployedOrigin + '/?keep=1#anchor');
-    await production.locator('#start-game').click();
+    await production.getByRole('button', {name:'开始游戏'}).waitFor();
+    assert.equal(await production.locator('#language').inputValue(),'zh-CN');
+    assert.equal(await production.locator('#language option[value="uk-UA"]').count(),0);
+    await production.getByRole('button', {name:'开始游戏'}).click();
     await production.waitForFunction(() => !!window.fixture || (!document.querySelector('#settings').disabled && document.querySelector('#launch-notice').textContent));
     assert(await production.evaluate(() => !!window.fixture), await production.locator('#launch-notice').textContent());
     assert.deepEqual(external,[]);
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
     await Promise.all([production.waitForNavigation(),production.evaluate(() => window.fixture.onExit(0))]);
     await production.getByRole('button', {name:'开始游戏'}).waitFor();
+    // The same saved Ukrainian preference becomes usable when its assets are installed.
+    await production.route('**/assets/manifest.json', route => route.fulfill({json:{
+        version:1, files:[...fixtureFiles, ...['en.pak','fon_en.pak','ua.pak','font_ua.pak'].map(fixtureFile)]
+    }}));
+    await production.reload();
+    await production.getByRole('button', {name:'Почати гру'}).waitFor();
+    assert.equal(await production.locator('html').getAttribute('lang'),'uk-UA');
+    assert.equal(await production.locator('#language').inputValue(),'uk-UA');
+    await production.locator('#language').selectOption('en-US');
+    assert.equal(await production.locator('html').getAttribute('lang'),'en-US');
+    assert.equal(await production.locator('#start-label').textContent(),'Start game');
+    assert.equal(await production.locator('#menu-toggle').textContent(),'Game menu');
     const boot = await pageFor({viewport:{width:390, height:844}, hasTouch:true, isMobile:true});
+    await boot.addInitScript(() => localStorage.setItem('wa2-language', 'ja-JP'));
+    await boot.route('**/title-*.webp', route => route.fulfill({status:404,body:''}));
     let failModule;
     const delayedModule = new Promise(resolve => { failModule = resolve; });
     await boot.route('**/game.mjs', async route => { await delayedModule; await route.abort(); });
@@ -254,20 +314,26 @@ try {
         await boot.locator('#start-game').waitFor();
         assert(await boot.locator('#start-game').isDisabled());
     } finally { failModule(); }
-    await boot.getByRole('button', {name:'重新加载'}).waitFor();
+    await boot.getByRole('button', {name:'再読み込み'}).waitFor();
+    assert.match(await boot.locator('#launch-notice').textContent(), /ランチャー/);
     await boot.unroute('**/game.mjs');
     await Promise.all([boot.waitForNavigation(), boot.locator('#start-game').tap()]);
-    await boot.getByRole('button', {name:'开始游戏'}).waitFor();
+    await boot.getByRole('button', {name:'ゲームを始める'}).waitFor();
+    assert(!await boot.locator('#title-art').isVisible());
+    assert(!await boot.locator('#scene-art').isVisible());
+    assert(await boot.locator('.title-type').isVisible());
+    assert.equal(await boot.getByRole('heading',{name:'WHITE ALBUM2'}).count(), 1);
+    assert.equal(await boot.locator('.title-type').textContent(), 'WHITE ALBUM2');
     await boot.evaluate(() => {
         const original = window.setTimeout.bind(window);
         window.setTimeout = (fn, delay, ...args) => original(fn, delay === 45000 ? 120 : delay, ...args);
         AudioContext.prototype.resume = () => new Promise(() => {});
     });
     await boot.locator('#start-game').tap();
-    await boot.getByRole('button', {name:'重试启动'}).waitFor();
-    assert((await boot.locator('#launch-notice').textContent()).includes('准备超时'));
+    await boot.getByRole('button', {name:'もう一度起動'}).waitFor();
+    assert.match(await boot.locator('#launch-notice').textContent(), /タイムアウト/);
     assert(!(await boot.evaluate(() => !!window.fixture)));
-    console.log('Passed launcher, same-origin manifest, retry, saved settings and OPFS exit, game menus, mobile rotation, safe areas, touch mapping and keyboard-sized dialogs.');
+    console.log('Passed title art and fallback, responsive controls, available languages, localized launch, menu and errors, saved settings, OPFS exit and mobile controls.');
 } finally {
     await browser?.close();
     for (const context of persistentContexts) await context.close();

@@ -2,6 +2,11 @@
 !index.html
 !game.css
 !game.mjs
+!launcher-text.mjs
+!game-language.mjs
+!widget-labels.mjs
+!title-background.webp
+!title-logo.webp
 !game-viewport.mjs
 !window-menu.mjs
 !winter-studio.webp

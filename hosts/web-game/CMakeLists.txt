@@ -55,10 +55,10 @@ file(MAKE_DIRECTORY "${site}")
 foreach(rule IN ITEMS _headers .assetsignore)
     configure_file("${root}/hosts/web-worker/${rule}" "${site}/${rule}" COPYONLY)
 endforeach()
-foreach(asset IN ITEMS index.html game.mjs game.css winter-studio.webp)
+foreach(asset IN ITEMS index.html game.mjs game.css launcher-text.mjs winter-studio.webp)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
-foreach(asset IN ITEMS remote-pak.mjs startup-bundles.mjs bgm-read-ahead.mjs kcap-read-ahead.mjs opfs-cache.mjs story-prediction.mjs prefetch-assets.mjs story-prefetch.mjs browser-widgets.mjs game-viewport.mjs window-menu.mjs audio-device.mjs audio-processor.mjs)
+foreach(asset IN ITEMS game-language.mjs widget-labels.mjs remote-pak.mjs startup-bundles.mjs bgm-read-ahead.mjs kcap-read-ahead.mjs opfs-cache.mjs story-prediction.mjs prefetch-assets.mjs story-prefetch.mjs browser-widgets.mjs game-viewport.mjs window-menu.mjs audio-device.mjs audio-processor.mjs)
     configure_file("${root}/platform/web/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/config/release.json")
@@ -85,6 +85,8 @@ set_target_properties(wa2-game PROPERTIES SUFFIX ".mjs" RUNTIME_OUTPUT_DIRECTORY
 # game target buildable on machines that only have the prepared AOT sources.
 set(WA2_WEB_STARTUP_RESOURCES "${root}/build/web-local-paks" CACHE PATH "Verified game resource copy for the web release")
 add_custom_target(wa2-web-release
+    COMMAND python3 "${root}/scripts/build_web_title_art.py"
+        --resources "${WA2_WEB_STARTUP_RESOURCES}" --output "${site}"
     COMMAND python3 "${root}/scripts/build_web_startup.py"
         --resources "${WA2_WEB_STARTUP_RESOURCES}" --output "${site}/startup"
     DEPENDS wa2-game

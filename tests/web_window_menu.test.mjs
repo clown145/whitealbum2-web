@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {browserWindowMenu} from '../platform/web/window-menu.mjs';
 
-function fixture({legacy = false, supported = true, active = true} = {}) {
+function fixture({legacy = false, supported = true, active = true, language} = {}) {
     const doc = new EventTarget(), sent = [], notices = [], style = new Map();
     doc.defaultView = {navigator:{userActivation:{isActive:active}}};
     doc.querySelector = () => null;
@@ -26,11 +26,19 @@ function fixture({legacy = false, supported = true, active = true} = {}) {
             return new Promise(resolve => { onLeave = resolve; });
         };
     }
-    const menu = browserWindowMenu(stage, id => sent.push(id), text => notices.push(text));
+    const menu = browserWindowMenu(stage, id => sent.push(id), text => notices.push(text), undefined, language);
     return {doc, stage, menu, sent, notices, style, change, requests:() => requests, exits:() => exits,
         enter:() => { change(true); onEnter?.resolve(); }, leave:() => { change(false); onLeave?.(); },
         deny:() => onEnter.reject(new Error('Denied'))};
 }
+test('fullscreen failures use the selected game language', () => {
+    for (const [language,expected] of [['zh-CN',/全屏/],['ja-JP',/全画面/],['en-US',/fullscreen/],['uk-UA',/повноекранний/]]) {
+        const f = fixture({supported:false,language});
+        f.menu.command(40002);
+        assert.match(f.notices[0],expected);
+        f.menu.dispose();
+    }
+});
 for (const legacy of [false,true]) {
     test((legacy ? 'void WebKit' : 'standard')+' full/window commands wait for actual transitions and Esc restores window size', async () => {
         const f = fixture({legacy});

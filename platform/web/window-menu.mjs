@@ -1,9 +1,12 @@
+import { widgetStrings } from './widget-labels.mjs';
+
 // Display commands in Main's Win32 MENU resources 103 and 104.
 const fullscreen = 40002;
 const sizes = new Map([[40004, [1280,720]], [40059, [1024,576]], [40061, [800,450]]]);
 
-export function browserWindowMenu(stage, send, notice, onChange) {
+export function browserWindowMenu(stage, send, notice, onChange, language = 'zh-CN') {
     const doc = stage.ownerDocument;
+    const strings = widgetStrings(language);
     const isFull = () => (doc.fullscreenElement || doc.webkitFullscreenElement) === stage;
     const enter = stage.requestFullscreen || stage.webkitRequestFullscreen;
     const leave = doc.exitFullscreen || doc.webkitExitFullscreen;
@@ -78,7 +81,7 @@ export function browserWindowMenu(stage, send, notice, onChange) {
         if (disposed) { listeners.abort(); leaveOwned(); return; }
         if (request.next) { refresh(); switchMode(request.next); return; }
         if (ok) applied(request);
-        else rejected(request, request.id === fullscreen ? '无法进入全屏，可在游戏菜单中重新选择。' : '无法退出全屏，请按 Esc。');
+        else rejected(request, request.id === fullscreen ? strings.enterFailed : strings.exitFailed);
     }
     function switchMode(request) {
         if (disposed) return;
@@ -92,9 +95,9 @@ export function browserWindowMenu(stage, send, notice, onChange) {
         }
         const full = request.id === fullscreen;
         if (isFull() === full) { applied(request); return; }
-        if (!supported) { rejected(request, '此浏览器暂不支持全屏显示。'); return; }
+        if (!supported) { rejected(request, strings.fullscreenUnavailable); return; }
         if (full && request.native && doc.defaultView.navigator.userActivation?.isActive === false) {
-            rejected(request, '浏览器需要直接操作才能进入全屏，请在游戏菜单中选择全屏。');
+            rejected(request, strings.gestureRequired);
             return;
         }
         pending = request;

@@ -5,8 +5,11 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 const requireDeps = createRequire(resolve('build/web-test-deps/package.json'));
 const { chromium, webkit } = requireDeps('playwright-core');
-const source = await readFile(new URL('../platform/web/browser-widgets.mjs', import.meta.url), 'utf8');
-const menuSource = await readFile(new URL('../platform/web/window-menu.mjs', import.meta.url), 'utf8');
+const moduleUrl = contents => 'data:text/javascript;base64,' + Buffer.from(contents).toString('base64');
+const moduleSource = name => readFile(new URL('../platform/web/' + name + '.mjs', import.meta.url), 'utf8');
+const labelsUrl = moduleUrl(await moduleSource('widget-labels'));
+const source = (await moduleSource('browser-widgets')).replace('./widget-labels.mjs', labelsUrl);
+const menuSource = (await moduleSource('window-menu')).replace('./widget-labels.mjs', labelsUrl);
 const engine = process.env.WEBKIT === '1' ? webkit : chromium;
 const browser = await engine.launch({ headless: true, ...(engine === chromium && {executablePath: process.env.CHROME_BIN || undefined}) });
 try {
@@ -67,7 +70,7 @@ try {
   assert.equal(result.keepsEdit, true);
   assert.equal(result.unsupported, true);
   assert.equal(result.children, 0);
-  assert.equal(result.defaultAnswer, 'No');
+  assert.equal(result.defaultAnswer, '否');
   assert.deepEqual(result.answers, [7, 2, -1]);
   assert.deepEqual(result.events, [
     [1,7,0,0,0,4,0,'漢字🌙'], [0,7,0x111,0x3000004,104,0,0,''],
@@ -75,6 +78,30 @@ try {
     [4,7,0,0,0,6,1,''], [0,7,0x111,6,106,0,0,''],
     [3,7,0,0,0,8,8,''], [0,7,0x114,0x80008,108,0,0,''],
     [0,7,0x111,1,101,0,0,''], [0,7,0x10,0,0,0,0,''], [0,9,0x111,42,0,0,0,''],
+  ]);
+  const localized = await page.evaluate(async source => {
+    const {createBrowserWidgets} = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
+    const mount = document.body.appendChild(document.createElement('div'));
+    const seen = [];
+    for (const lang of ['ja-JP', 'en-US', 'uk-UA']) {
+      const ui = createBrowserWidgets(mount, undefined, lang);
+      ui.connect(() => {}, () => {});
+      ui.menu(5, [{id:0, type:0, state:0, text:'画面设置(&V)', children:[
+        {id:40002, type:0, state:0, text:'全屏模式', children:[]},
+        {id:81234, type:0, state:0, text:'A && B', children:[]},
+      ]}]);
+      ui.messageBox(4, {title:'结束游戏　', text:'确定要结束游戏吗？　　'});
+      seen.push([mount.querySelector('nav').getAttribute('aria-label'), mount.querySelector('summary').textContent,
+        ...Array.from(mount.querySelectorAll('nav button, dialog h2, dialog p, dialog button'), el => el.textContent)]);
+      ui.dispose();
+    }
+    mount.remove();
+    return seen;
+  }, source);
+  assert.deepEqual(localized, [
+    ['ゲームメニュー', '画面設定', 'フルスクリーン', 'A & B', 'ゲームの終了', 'ゲームを終了しますか？', 'はい', 'いいえ'],
+    ['Game menu', 'Display', 'Fullscreen', 'A & B', 'Quit game', 'Quit the game?', 'Yes', 'No'],
+    ['Меню гри', 'Екран', 'На весь екран', 'A & B', 'Вихід із гри', 'Вийти з гри?', 'Так', 'Ні'],
   ]);
   const origin = 'http://localhost/window-menu-test';
   // Install on navigation. Playwright's evaluate() can grant transient activation.
@@ -144,7 +171,6 @@ try {
       },0);
     }
   }
-  const moduleUrl = contents => 'data:text/javascript;base64,' + Buffer.from(contents).toString('base64');
   await page.route(origin + '**', route => route.fulfill({contentType:'text/html; charset=utf-8',body:[
     '<meta name="viewport" content="width=device-width"><section id="stage">',
     '<canvas tabindex="0"></canvas><div id="widgets"><div id="menu-panel"><div id="game-menus"></div></div></div>',

@@ -1,3 +1,5 @@
+import { widgetCaption, widgetStrings } from './widget-labels.mjs';
+
 // Windows resource IDs and notifications are passed back to the shared GUI.
 const wmCommand = 0x111;
 const wmClose = 0x10;
@@ -23,17 +25,19 @@ function iconUrl(icon) {
   return URL.createObjectURL(new Blob([image], { type: 'image/x-icon' }));
 }
 
-export function createBrowserWidgets(mount, createWindowMenu) {
+export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN') {
   if (!mount?.ownerDocument) throw new Error('Browser widgets require a DOM mount element');
   const doc = mount.ownerDocument;
   const element = tag => doc.createElement(tag);
   const menus = new Map();
   const dialogs = new Map();
   const controls = new Map();
+  const strings = widgetStrings(language);
+  const captionText = value => widgetCaption(label(value), language);
   let sink, reply, activeMessage, mainWindow, help, closeRequested = false;
   const windowMenu = createWindowMenu?.(id => {
     if (mainWindow) message(mainWindow, wmCommand, id);
-  }, refreshDisplayItems);
+  }, refreshDisplayItems, language);
   function requestClose() {
     if (mainWindow && sink) message(mainWindow, wmClose);
     else closeRequested = true;
@@ -47,9 +51,9 @@ export function createBrowserWidgets(mount, createWindowMenu) {
       link.href = 'https://leaf.aquaplus.jp/';
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.textContent = '打开 Leaf 官方网站';
+      link.textContent = strings.homepage;
       dismiss.type = 'button';
-      dismiss.textContent = '关闭';
+      dismiss.textContent = strings.close;
       const clear = () => { help?.remove(); help = undefined; };
       link.addEventListener('click', clear);
       dismiss.addEventListener('click', clear);
@@ -88,7 +92,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
       node = input = element('button');
       input.type = 'button';
       node.onclick = () => command(dialog, c);
-      apply = model => { node.textContent = label(model.text); };
+      apply = model => { node.textContent = captionText(model.text); };
     } else if (type === '#128' && [2, 3, 4, 5, 6, 9].includes(kind)) {
       node = element('label');
       input = element('input');
@@ -102,7 +106,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
       apply = model => {
         input.checked = model.check === 1;
         input.indeterminate = model.check === 2;
-        caption.textContent = label(model.text);
+        caption.textContent = captionText(model.text);
       };
     } else if (type === '#128' && kind === 7) {
       node = input = element('fieldset');
@@ -110,7 +114,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
       node.append(caption);
       node.style.pointerEvents = 'none';
       node.style.zIndex = '0';
-      apply = model => { caption.textContent = label(model.text); };
+      apply = model => { caption.textContent = captionText(model.text); };
     } else if (type === '#129') {
       node = input = element(c.style & 4 ? 'textarea' : 'input');
       if (input.tagName === 'INPUT') input.type = c.style & 0x20 ? 'password' : 'text';
@@ -136,7 +140,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
         node = input = element('span');
         node.style.textAlign = ['left', 'center', 'right'][style] ?? 'left';
         if (style >= 16) node.style.border = '1px solid GrayText';
-        apply = model => { node.textContent = label(model.text); };
+        apply = model => { node.textContent = captionText(model.text); };
       } else throw new Error('Unsupported browser static control style ' + style);
     } else if (type === '#131') {
       if (c.style & (8 | 0x800)) throw new Error('Multiple-selection browser listboxes are unsupported');
@@ -186,7 +190,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
   }
   function update(token, model) {
     const dialog = getDialog(token);
-    dialog.heading.textContent = model.title;
+    dialog.heading.textContent = widgetCaption(model.title, language);
     dialog.body.style.width = Math.max(model.width * 2, 1) + 'px';
     dialog.body.style.height = Math.max(model.height * 2, 1) + 'px';
     const keep = new Set();
@@ -233,7 +237,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
     viewport.className = 'wa2-dialog-viewport';
     close.type = 'button';
     close.textContent = '×';
-    close.setAttribute('aria-label', '关闭');
+    close.setAttribute('aria-label', strings.close);
     close.onclick = () => message(token, wmClose);
     node.oncancel = event => { event.preventDefault(); message(token, wmClose); };
     node.onkeydown = event => {
@@ -256,7 +260,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
 
   function paintMenuItem(node, item, display) {
     const checked = display?.checked ?? Boolean(item.state & 8);
-    node.textContent = (checked ? '✓ ' : '') + label(item.text);
+    node.textContent = (checked ? '✓ ' : '') + captionText(item.text);
     if (node.tagName === 'BUTTON') {
       node.disabled = display?.disabled ?? Boolean(item.state & 3);
       if (display) node.setAttribute('aria-pressed', String(checked));
@@ -275,7 +279,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
     const nav = element('nav');
     const displayItems = [];
     nav.className = 'wa2-game-menu';
-    nav.setAttribute('aria-label', '游戏菜单');
+    nav.setAttribute('aria-label', strings.menu);
     function add(parent, entries) {
       for (const item of entries) {
         if (item.type & 0x800) { parent.append(element('hr')); continue; }
@@ -315,17 +319,16 @@ export function createBrowserWidgets(mount, createWindowMenu) {
   }
   function messageBox(flags, model) {
     const sets = [[1], [1, 2], [3, 4, 5], [6, 7, 2], [6, 7], [4, 2]];
-    const captions = ['', 'OK', 'Cancel', 'Abort', 'Retry', 'Ignore', 'Yes', 'No'];
     const ids = sets[flags & 15];
     if (!ids || !reply || activeMessage) throw new Error('Unsupported or nested browser message box');
     const dialog = element('dialog'), heading = element('h2'), body = element('p');
     const actions = element('div');
     actions.className = 'wa2-dialog-actions';
     dialog.className = 'wa2-message-dialog';
-    heading.textContent = model.title;
-    body.textContent = model.text;
+    heading.textContent = widgetCaption(model.title, language);
+    body.textContent = widgetCaption(model.text, language);
     body.style.whiteSpace = 'pre-wrap';
-    dialog.setAttribute('aria-label', model.title);
+    dialog.setAttribute('aria-label', heading.textContent);
     dialog.append(heading, body, actions);
     const defaultId = ids[(flags >>> 8) & 3] ?? ids[0];
     const cancel = ids.includes(2) ? 2 : ids.length === 1 ? ids[0] : 0;
@@ -340,7 +343,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
     for (const id of ids) {
       const button = element('button');
       button.type = 'button';
-      button.textContent = captions[id];
+      button.textContent = strings.answers[id];
       button.onclick = () => finish(id);
       actions.append(button);
       if (id === defaultId) defaultButton = button;
@@ -385,7 +388,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
     presentationMode(windowed) { windowMenu?.initialPresentation(!!windowed); },
     create, update, destroy, show, menu, messageBox, disconnect,
     dispose() { disconnect(); windowMenu?.dispose(); },
-    title(token, text) { getDialog(token).heading.textContent = text; },
+    title(token, text) { getDialog(token).heading.textContent = widgetCaption(text, language); },
     focus(token) {
       const input = controls.get(token)?.input ?? getDialog(token).node;
       input.focus();

@@ -1,3 +1,5 @@
+import { availableGameLanguages, gameLanguageManifest } from './game-language.mjs';
+import { languageNames, savedLanguage, setPageLanguage } from './launcher-text.mjs';
 import { normalizeManifest, RemotePakStore } from './remote-pak.mjs';
 import { OpfsRangeCache } from './opfs-cache.mjs';
 import { loadStartupBundles } from './startup-bundles.mjs';
@@ -41,11 +43,20 @@ if (!localDevelopment && pageUrl.searchParams.has('manifest')) {
 }
 const manifestUrl = (localDevelopment && pageUrl.searchParams.get('manifest')) || '/assets/manifest.json';
 const language = byId('language');
-try {
-    const saved = localStorage.getItem('wa2-language');
-    if ([...language.options].some(option => option.value === saved)) language.value = saved;
-} catch { /* Storage can be disabled. */ }
+const startButton = byId('start-game');
+let catalog, checkingCatalog = false;
+let copy = setPageLanguage(savedLanguage());
+let buttonLabel = 'loading';
+function setButtonLabel(key) {
+    buttonLabel = key;
+    byId('start-label').textContent = copy[key];
+}
+setButtonLabel('loading');
+
 language.addEventListener('change', () => {
+    copy = setPageLanguage(language.value);
+    setButtonLabel(buttonLabel);
+    if (!needsReload) status('');
     try { localStorage.setItem('wa2-language', language.value); } catch { /* Optional preference. */ }
 });
 
@@ -137,50 +148,74 @@ byId('open-settings').addEventListener('click', () => {
 
 function requireBrowser() {
     if (!globalThis.crossOriginIsolated || typeof SharedArrayBuffer !== 'function')
-        throw new Error('游戏需要 HTTPS 或 localhost，并启用 COOP/COEP 跨源隔离。');
-    if (!globalThis.WebGL2RenderingContext) throw new Error('此浏览器缺少 WebGL 2。');
-    if (!navigator.storage?.getDirectory) throw new Error('此浏览器未提供游戏存档需要的 OPFS。');
+        throw new Error(copy.isolated);
+    if (!globalThis.WebGL2RenderingContext) throw new Error(copy.webgl);
+    if (!navigator.storage?.getDirectory) throw new Error(copy.storage);
 }
 
-async function loadManifest(value, signal) {
-    const url = new URL(value, document.baseURI);
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
-        throw new Error('请使用 HTTP 或 HTTPS 的资源清单地址。');
-    const response = await fetch(url, { credentials: 'omit', cache: 'no-store', signal });
-    if (!response.ok) throw new Error('清单请求失败 (HTTP ' + response.status + ')');
-    const manifest = normalizeManifest(await response.json(), response.url);
-    if (!manifest.files.length) throw new Error('清单中没有资源包。');
-    return manifest;
+async function checkCatalog() {
+    if (checkingCatalog) return;
+    checkingCatalog = true;
+    startButton.disabled = true;
+    setButtonLabel('loading');
+    status('');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+        const url = new URL(manifestUrl, document.baseURI);
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
+            throw new Error(copy.manifestUrl);
+        const response = await fetch(url, { credentials: 'omit', cache: 'no-store', signal: controller.signal });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const manifest = normalizeManifest(await response.json(), response.url);
+        const tags = availableGameLanguages(manifest);
+        if (!tags.length) throw new Error(copy.noPacks);
+        language.replaceChildren(...tags.map(tag => {
+            const option = new Option(languageNames[tag], tag);
+            option.lang = tag;
+            return option;
+        }));
+        const preferred = savedLanguage();
+        language.value = tags.includes(preferred) ? preferred : tags[0];
+        copy = setPageLanguage(language.value);
+        language.disabled = false;
+        catalog = manifest;
+        setButtonLabel('start');
+    } catch (error) {
+        status(controller.signal.aborted ? copy.timeout : copy.catalogError + ' ' + error.message);
+        setButtonLabel('checkAgain');
+    } finally {
+        clearTimeout(timer);
+        checkingCatalog = false;
+        startButton.disabled = false;
+    }
 }
 
 async function loadRuntime() {
     try {
         return (await import('./wa2-game.mjs')).default;
     } catch (error) {
-        throw new Error('无法加载共享 AOT 游戏构建 wa2-game.mjs。' + error.message);
+        throw new Error(copy.runtimeError + ' ' + error.message);
     }
 }
 
 async function prepareRuntime(audio) {
-    const controller = new AbortController();
     let timer;
     const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error('资源清单或游戏运行环境准备超时。请检查网络后重试。'));
+            reject(new Error(copy.timeout));
         }, 45000);
     });
     try {
         // resume() runs in the original button gesture, before any await.
         return await Promise.race([timeout, Promise.all([
-            loadManifest(manifestUrl, controller.signal), loadRuntime(), createWorkletOutput(audio), audio.resume(),
+            loadRuntime(), createWorkletOutput(audio), audio.resume(),
             navigator.storage.getDirectory().catch(() => {
-                throw new Error('无法打开游戏存档空间。请在普通标签页中打开，并检查站点存储权限和设备剩余空间。');
+                throw new Error(copy.openStorage);
             })
         ])]);
     } finally {
         clearTimeout(timer);
-        controller.abort();
     }
 }
 
@@ -188,9 +223,10 @@ let starting = false, needsReload = false;
 launcher.addEventListener('submit', async event => {
     event.preventDefault();
     if (needsReload) return location.reload();
+    if (!catalog) return checkCatalog();
     if (starting) return;
     starting = true;
-    try { localStorage.setItem('wa2-language', language.value); } catch { /* Optional preference. */ }
+    const tag = language.value;
     byId('settings').disabled = true;
     let audio, widgets, prefetch, store, enteredFactory = false, gameError, sessionEnded = false;
 
@@ -222,10 +258,10 @@ launcher.addEventListener('submit', async event => {
             // A new page creates fresh pthreads and a new WebGL surface,
             // and leaves the game's OPFS saves intact.
             needsReload = true;
-            byId('start-label').textContent = '返回启动设置';
+            setButtonLabel('back');
         } else {
             starting = false;
-            byId('start-label').textContent = '重试启动';
+            setButtonLabel('retry');
         }
         byId('start-game').focus({ preventScroll: true });
     }
@@ -234,15 +270,16 @@ launcher.addEventListener('submit', async event => {
         requireBrowser();
         // Resume the actual output context during the initiating user gesture.
         const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
-        if (!Audio) throw new Error('此浏览器未提供 Web Audio。');
+        if (!Audio) throw new Error(copy.audio);
         audio = new Audio();
-        byId('start-label').textContent = '正在准备…';
-        status('正在读取资源清单和游戏加载器…');
-        const [manifest, createGame, output] = await prepareRuntime(audio);
+        setButtonLabel('preparing');
+        status(copy.loadRuntime);
+        const manifest = gameLanguageManifest(catalog, tag);
+        const [createGame, output] = await prepareRuntime(audio);
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
-        status('正在准备开场资源…');
-        const startupCache = await loadStartupBundles(manifest, {
+        status(copy.loadOpening);
+        const startupCache = await loadStartupBundles(catalog, {
             indexUrl: new URL('./startup/index.json', import.meta.url),
             onProgress: ({loaded, total}) => {
                 if (total > 0) showStartupProgress(loaded, total);
@@ -250,12 +287,12 @@ launcher.addEventListener('submit', async event => {
         });
         const localWithoutBundles = localDevelopment && startupCache.reason === 'index-missing';
         if (startupCache.status === 'partial' || (startupCache.status === 'unavailable' && !localWithoutBundles)) {
-            throw new Error('开场资源未准备完成。请检查网络后重试，已校验的包可继续使用。');
+            throw new Error(copy.openingError);
         }
         store = new RemotePakStore(manifest, { startupCache, persistentCache: new OpfsRangeCache(),
             maxRangeBytes: 8 * 1024 * 1024, movieReadAhead: true, audioReadAhead: true, archiveReadAhead: true });
         try {
-            const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: language.value });
+            const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: tag });
             prefetch = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);
             globalThis.wa2PrefetchStats = () => prefetch.stats();
             document.addEventListener('visibilitychange', visibility);
@@ -263,26 +300,27 @@ launcher.addEventListener('submit', async event => {
         } catch (error) {
             console.warn('WA2 resource prediction unavailable', error);
         }
-        widgets = createBrowserWidgets(byId('wa2-widgets'), (send, changed) => browserWindowMenu(stage, send, windowNotice, changed));
+        widgets = createBrowserWidgets(byId('wa2-widgets'),
+            (send, changed, locale) => browserWindowMenu(stage, send, windowNotice, changed, locale), tag);
         liveWidgets = widgets;
         progress.hidden = true;
         byId('launch-screen').hidden = true;
         stage.hidden = false;
         canvas.focus({ preventScroll: true });
-        status('正在加载游戏 WASM…');
+        status(copy.loadGame);
         enteredFactory = true;
         await createGame({
             canvas, wa2Audio: output,
-            arguments: ['--language', byId('language').value],
+            arguments: ['--language', tag],
             wa2Widgets: widgets, wa2Files: files.map(({ path, size }) => ({ path, size })),
             wa2StoryPosition: prefetch ? position => prefetch.position(position) : undefined,
             wa2ReadRange(index, offset, length) {
-                if (!Number.isSafeInteger(index) || !files[index]) throw new Error('未知资源包序号。');
+                if (!Number.isSafeInteger(index) || !files[index]) throw new Error(copy.unknownFile);
                 return store.read(files[index].path, Number(offset), Number(length));
             },
             wa2HostEvent(event, detail) {
                 console.info('WA2 host', event, detail, JSON.stringify(store.stats()));
-                if (event === 'enter') status('正在进入共享 AOT 游戏入口…');
+                if (event === 'enter') status(copy.entering);
                 if (event === 'frame' && detail === '1') { status(''); prefetch?.start(); }
                 if (event === 'movie-frame') prefetch?.movieFrame();
                 if (event === 'menu-bar') {
@@ -291,14 +329,13 @@ launcher.addEventListener('submit', async event => {
                 }
                 if (event === 'error') { gameError = detail; status(detail); }
             },
-            onAbort(reason) { finish('游戏已中止：' + (gameError || reason)); },
-            onExit(code) { finish(gameError || (code ? '游戏退出，返回值 ' + code : '游戏已退出。'), code === 0 && !gameError); }
+            onAbort(reason) { finish(copy.aborted + ' ' + (gameError || reason)); },
+            onExit(code) { finish(gameError || (code ? copy.exitCode + ' ' + code : copy.exited), code === 0 && !gameError); }
         });
     } catch (error) {
         finish(error.message || String(error));
     }
 });
 
-// A fast tap must not submit the plain HTML form while its modules are loading.
-byId('start-label').textContent = '开始游戏';
-byId('start-game').disabled = false;
+// Fetch only the catalog before a user gesture. Audio and the game still start on submit.
+void checkCatalog();
