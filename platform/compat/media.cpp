@@ -68,7 +68,7 @@ class Media {
         // damaged movie will complete immediately. Keep those dimensions valid.
         if(!graph.info.width || !graph.info.height)graph.info={1280,720,0,0,0};
         graph.view.source={0,0,int(graph.info.width),int(graph.info.height)};
-        if(graph.view.destination[2]<=0 || graph.view.destination[3]<=0)graph.view.destination=graph.view.source;
+        if(graph.view.destination[2]<=0 || graph.view.destination[3]<=0)graph.view.set_window_position(graph.view.source);
         if(finish_now)complete(graph);return last_render=ok;
     }
     U32 render(Graph& graph,U32 filename){stop(graph);graph.source.reset();graph.info={};
@@ -85,7 +85,7 @@ class Media {
         }catch(const resource::NotFound& error){return skip(graph,not_found,error.what(),false);}
         catch(const resource::Error& error){return skip(graph,failure,error.what(),false);}
         catch(const movie::Error& error){return skip(graph,failure,error.what(),false);}
-        graph.view.source={0,0,int(graph.info.width),int(graph.info.height)};if(graph.view.destination[2]<=0 || graph.view.destination[3]<=0)graph.view.destination=graph.view.source;
+        graph.view.source={0,0,int(graph.info.width),int(graph.info.height)};if(graph.view.destination[2]<=0 || graph.view.destination[3]<=0)graph.view.set_window_position(graph.view.source);
         ++rendered;return last_render=ok;
     }
     U32 run(Graph& graph){if(graph.skipped){++runs;complete(graph);return ok;}if(!graph.source)return 0x80040227u;if(graph.info.audio_rate && !sound.open_output())return 0x80040256u;
@@ -123,22 +123,33 @@ class Media {
         if(o.kind==Kind::video_window){
             if(slot==7){g.caption=p.read_wstring(a[1]);return ok;}if(slot==8)return output(a[1],bstr(g.caption));
             if(slot>=9 && slot<=28){if(slot%2){g.properties[slot]=a[1];if(slot==19){g.view.visible=a[1]!=0;if(!g.view.visible && g.shown){presenter->restore_game();g.shown=false;}}
-                    if(slot==21)g.view.destination[0]=integer(a[1]);if(slot==23)g.view.destination[2]=integer(a[1]);if(slot==25)g.view.destination[1]=integer(a[1]);if(slot==27)g.view.destination[3]=integer(a[1]);return ok;}
+                    if(slot==21 || slot==23 || slot==25 || slot==27){
+                        const unsigned component=slot==21?0:slot==23?2:slot==25?1:3;
+                        auto position=g.view.destination;
+                        position[component]=integer(a[1]);
+                        g.view.set_window_position(position);
+                    }return ok;}
                 if(slot==22)return output(a[1],g.view.destination[0]);if(slot==24)return output(a[1],g.view.destination[2]);if(slot==26)return output(a[1],g.view.destination[1]);if(slot==28)return output(a[1],g.view.destination[3]);
                 return output(a[1],g.properties[slot-1]);}
-            switch(slot){case 29:g.view.owner=a[1];return ok;case 30:return output(a[1],g.view.owner);case 31:g.properties[31]=a[1];return ok;case 32:return output(a[1],g.properties[31]);
+            switch(slot){case 29:if(g.view.owner!=a[1])g.view.follows_client=false;g.view.owner=a[1];return ok;
+            case 30:return output(a[1],g.view.owner);case 31:g.properties[31]=a[1];return ok;case 32:return output(a[1],g.properties[31]);
             case 33:return output(a[1],g.properties[34]);case 34:g.properties[34]=a[1];return ok;case 35:return output(a[1],g.properties[36]);case 36:g.properties[36]=a[1];return ok;
             case 37:if(g.view.owner && p.gui())p.callback(p.resolve("user32.dll","SetForegroundWindow"),std::array<U32,1>{g.view.owner});return ok;
             case 38:if(a[2]==0xf && g.player && g.view.visible)if(const auto frame=g.player->frame())presenter->movie_frame(*frame,g.view);return ok;
-            case 39:for(unsigned n=0;n<4;++n)g.view.destination[n]=integer(a[n+1]);return ok;
+            case 39:
+                // Remember full-client intent at the time the movie window is positioned.
+                g.view.set_window_position({integer(a[1]),integer(a[2]),integer(a[3]),integer(a[4])},
+                    presenter->movie_position_client_size(g.view.owner));
+                return ok;
             case 40:case 43:return four(a,g.view.destination);case 41:case 42:return two(a,int(g.info.width),int(g.info.height));
             case 44:if(const auto target=p.resolve("user32.dll","ShowCursor"))p.callback(target,std::array<U32,1>{a[1]?0u:1u});g.properties[44]=a[1];return ok;case 45:return output(a[1],g.properties[44]);}
         }
         if(o.kind==Kind::basic_video){
             if(slot==7)return output(a[1],double(0));if(slot==8 || slot==9)return output(a[1],U32(0));if(slot==10)return output(a[1],g.info.width);if(slot==11)return output(a[1],g.info.height);
-            if(slot>=12 && slot<=27){const bool source=slot<20;const auto n=(slot-(source?12:20))/2;auto& rect=source?g.view.source:g.view.destination;const unsigned component=n==0?0:n==1?2:n==2?1:3;if(slot%2==0){rect[component]=integer(a[1]);return ok;}return output(a[1],rect[component]);}
-            switch(slot){case 28:case 31:{auto& rect=slot==28?g.view.source:g.view.destination;for(unsigned n=0;n<4;++n)rect[n]=integer(a[n+1]);return ok;}case 29:return four(a,g.view.source);case 32:return four(a,g.view.destination);
-            case 30:g.view.source={0,0,int(g.info.width),int(g.info.height)};return ok;case 33:g.view.destination={0,0,int(g.info.width),int(g.info.height)};return ok;case 34:return two(a,int(g.info.width),int(g.info.height));
+            if(slot>=12 && slot<=27){const bool source=slot<20;const auto n=(slot-(source?12:20))/2;auto& rect=source?g.view.source:g.view.destination;const unsigned component=n==0?0:n==1?2:n==2?1:3;
+                if(slot%2==0){rect[component]=integer(a[1]);if(!source)g.view.follows_client=false;return ok;}return output(a[1],rect[component]);}
+            switch(slot){case 28:case 31:{auto& rect=slot==28?g.view.source:g.view.destination;for(unsigned n=0;n<4;++n)rect[n]=integer(a[n+1]);if(slot==31)g.view.follows_client=false;return ok;}case 29:return four(a,g.view.source);case 32:return four(a,g.view.destination);
+            case 30:g.view.source={0,0,int(g.info.width),int(g.info.height)};return ok;case 33:g.view.set_window_position({0,0,int(g.info.width),int(g.info.height)});return ok;case 34:return two(a,int(g.info.width),int(g.info.height));
             case 37:return U32(g.view.source!=std::array<int,4>{0,0,int(g.info.width),int(g.info.height)});case 38:return U32(g.view.destination!=std::array<int,4>{0,0,int(g.info.width),int(g.info.height)});}
         }
         if(o.kind==Kind::seeking)switch(slot){case 3:return output(a[1],U32(0x38));case 4:{const auto requested=p.memory.load(a[1],32),supported=requested&0x38;p.memory.store(a[1],supported,32);return requested==supported?ok:U32(1);}

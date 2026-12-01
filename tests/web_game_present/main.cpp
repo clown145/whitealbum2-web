@@ -45,6 +45,14 @@ static void draw(SDL_Window* window, GLuint source, const FrameRect& rect,int he
     if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("pattern blit failed");
     SDL_GL_SwapWindow(window);
 }
+static void drawMovie(SDL_Window* window, GLuint source, const wa2::movie::VideoFrame& frame,
+                      const MovieView& view, const ClientViewport& viewport, int height) {
+    const auto movie=layout_movie(frame,view,viewport);
+    if(!movie)throw std::runtime_error("invalid movie layout");
+    const auto& d=movie->destination;
+    draw(window,source,{int(std::lround(d[0])),int(std::lround(d[1])),
+        int(std::lround(d[0]+d[2])),int(std::lround(d[1]+d[3]))},height);
+}
 int main() {
     try {
         SDL_SetMainReady();
@@ -90,16 +98,31 @@ int main() {
             const auto screen_metric=[&](int index){
                 return widgets->system_metric(index).value_or(*wa2::window::surface_metric(index,0,0,mode.w,mode.h));
             };
-            host.client={screen_metric(0),screen_metric(1)};
+            const std::array screenMetrics{screen_metric(0),screen_metric(1)};
+            host.client=screenMetrics;
             wa2::movie::VideoFrame frame; frame.width=1280;frame.height=720;
-            MovieView view;view.source={0,0,frame.width,frame.height};view.destination={0,0,mode.w,mode.h};
-            const auto movie=layout_movie(frame,view,host.client_viewport(1,dw,dh));
-            if(!movie)throw std::runtime_error("invalid fullscreen movie layout");
-            const auto& d=movie->destination;
-            draw(window,source,{int(std::lround(d[0])),int(std::lround(d[1])),
-                int(std::lround(d[0]+d[2])),int(std::lround(d[1]+d[3]))},dh);
+            MovieView view;view.source={0,0,frame.width,frame.height};
+            view.set_window_position({0,0,mode.w,mode.h},host.client);
+            drawMovie(window,source,frame,view,host.client_viewport(1,dw,dh),dh);
+            if(command==5 || command==6){
+                MovieView opening;opening.source=view.source;
+                for(const auto client:{std::array{1024,576},std::array{800,450}}){
+                    host.client=client;
+                    const std::array position{0,0,client[0],client[1]};
+                    if(command==6)opening.destination=position; // Previous absolute setter.
+                    else opening.set_window_position(position,client);
+                    drawMovie(window,source,frame,opening,host.client_viewport(1,dw,dh),dh);
+                    // The already configured movie survives the startup window command.
+                    host.client={1280,720};
+                    drawMovie(window,source,frame,opening,host.client_viewport(1,dw,dh),dh);
+                }
+                host.client={1024,576};
+                opening.set_window_position({320,180,640,360},host.client);
+                host.client={1280,720};
+                drawMovie(window,source,frame,opening,host.client_viewport(1,dw,dh),dh);
+            }
             MAIN_THREAD_EM_ASM({window.probe.complete({logical:[$0,$1],drawable:[$2,$3],desktop:[$4,$5],usable:[$6,$7],screenMetrics:[$8,$9]});},
-                ww,wh,dw,dh,mode.w,mode.h,usable.w,usable.h,host.client[0],host.client[1]);
+                ww,wh,dw,dh,mode.w,mode.h,usable.w,usable.h,screenMetrics[0],screenMetrics[1]);
         }
         SDL_GL_DeleteContext(context);SDL_DestroyWindow(window);SDL_Quit();return 0;
     }catch(const std::exception& error){

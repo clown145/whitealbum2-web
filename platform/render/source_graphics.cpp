@@ -378,6 +378,10 @@ class Graphics final:public wa2::graphics::MoviePresenter {
 public:
     explicit Graphics(Process& q,std::shared_ptr<wa2::graphics::SurfaceHost> h,std::shared_ptr<wa2::subtitles::Playback> subs,wa2::graphics::PresentationAcceleration speed):p(q),handles(q),host(std::move(h)),accelerated(std::move(speed)),subtitles(std::move(subs)){if(!host)throw std::invalid_argument("graphics surface host required");}~Graphics(){shutdown();}
     void install();void shutdown() noexcept;
+    std::array<int,2> movie_position_client_size(std::uint32_t owner) const override {
+        if (!host->resize_full_client_movies() || !owner || owner!=(presentation[7]?presentation[7]:focus_window)) return {};
+        return host->client_size(owner);
+    }
     void movie_frame(const wa2::movie::VideoFrame&,const wa2::graphics::MovieView&)override;
     void restore_game()override;
     std::string report() const {

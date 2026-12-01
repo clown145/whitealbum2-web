@@ -2,7 +2,8 @@
 #include <algorithm>
 namespace wa2::graphics {
 std::optional<MovieLayout> layout_movie(const movie::VideoFrame& frame,const MovieView& view,const ClientViewport& viewport){
-    const auto& sr=view.source;const auto& dr=view.destination;const auto& bounds=viewport.drawable;
+    const auto& sr=view.source;const auto& bounds=viewport.drawable;
+    const auto dr=view.follows_client ? std::array{0,0,viewport.size[0],viewport.size[1]} : view.destination;
     if(frame.width<1 || frame.height<1 || frame.aspect_numerator<1 || frame.aspect_denominator<1 ||
        viewport.size[0]<1 || viewport.size[1]<1 || bounds[2]<1 || bounds[3]<1 ||
        sr[0]<0 || sr[1]<0 || sr[2]<1 || sr[3]<1 || std::int64_t(sr[0])+sr[2]>frame.width ||

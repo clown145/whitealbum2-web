@@ -1,4 +1,4 @@
-// node tests/web_game_present/browser.mjs <fixture build dir> [--baseline] [report.json]
+// node tests/web_game_present/browser.mjs <fixture build dir> [--baseline|--resize-baseline] [report.json]
 import assert from 'node:assert/strict';
 import { readFile,writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -7,8 +7,9 @@ import { dirname,resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here=dirname(fileURLToPath(import.meta.url)),root=resolve(here,'../..');
 const {chromium,webkit}=createRequire(resolve(root,'build/web-test-deps/package.json'))('playwright-core');
-const args=process.argv.slice(2),baseline=args.includes('--baseline');
-const [build,report]=args.filter(arg=>arg!=='--baseline');
+const args=process.argv.slice(2),baseline=args.includes('--baseline'),resizeBaseline=args.includes('--resize-baseline');
+if(baseline && resizeBaseline)throw Error('Select one baseline');
+const [build,report]=args.filter(arg=>arg!=='--baseline' && arg!=='--resize-baseline');
 if(!build)throw Error('Pass the directory containing web-present-check.mjs and .wasm');
 const assets=new Map([
     ['/probe.mjs',resolve(here,'probe.mjs')],['/game.css',resolve(root,'hosts/web-game/game.css')],
@@ -33,7 +34,15 @@ try{
         executablePath:process.env.CHROME_BIN||undefined,args:['--enable-unsafe-swiftshader']});
     const portrait={width:390,height:844},landscape={width:844,height:390};
     const widthLimited={width:844,height:475};
-    for(const [dpr,landscapeStart] of [[2.75,false],[3,false],[4,false],[3,true]]){
+    const devices=[[2.75,false],[3,false],[4,false],[3,true]];
+    const resizeFrames=[
+        {name:'1024×576 movie before resize'},
+        {name:'1024×576 movie after resize',legacyPortion:.8},
+        {name:'800×450 movie before resize'},
+        {name:'800×450 movie after resize',legacyPortion:.625},
+        {name:'intentional partial movie',partial:true},
+    ];
+    for(const [dpr,landscapeStart] of devices){
         const context=await browser.newContext({viewport:landscapeStart?widthLimited:portrait,deviceScaleFactor:dpr,isMobile:true,hasTouch:true});
         try{
             const page=await context.newPage();let pageError;
@@ -45,7 +54,9 @@ try{
                 await page.waitForFunction(()=>window.probe.result||window.probe.error,undefined,{timeout:10000});
                 const row=await page.evaluate(()=>{if(window.probe.error)throw Error(window.probe.error);return window.probe.result;});
                 row.step=step;rows.push(row);
-                assert.equal(row.dpr,dpr);assert.equal(row.frames.length,2,'Both real SDL swaps must be captured');
+                const frameCases=[{name:'windowed game coverage'},{name:'saved-fullscreen movie coverage'}];
+                if(command===5 || command===6)frameCases.push(...resizeFrames);
+                assert.equal(row.dpr,dpr);assert.equal(row.frames.length,frameCases.length,'Capture every real SDL swap');
                 const [x,y,w,h]=row.css;
                 await page.evaluate(()=>window.probe.touch.length=0);
                 await page.touchscreen.tap(Math.round(x+w*.73),Math.round(y+h*.24));
@@ -65,9 +76,21 @@ try{
                 for(const [i,frame] of row.frames.entries()){
                     const [width,height]=frame.buffer,[left,low,paintWidth,paintHeight]=frame.painted;
                     const edge=2; // The CSS-to-physical and aspect fits round independently.
+                    const near=(a,b)=>Math.abs(a-b)<=edge;
+                    const {name,legacyPortion,partial}=frameCases[i];
+                    frame.name=name;
                     check(row.drawable.join()===frame.buffer.join(),'SDL drawable vs GL buffer');
-                    check(left<=edge && low<=edge && width-left-paintWidth<=edge && height-low-paintHeight<=edge
-                        && frame.colors.join()==='1,2,4,3',i?'saved-fullscreen movie coverage':'windowed game coverage');
+                    if(partial){
+                        check(near(left,width/4) && near(low,height/4) && near(paintWidth,width/2) && near(paintHeight,height/2)
+                            && frame.colors.join()==='0,0,0,0',name);
+                        continue;
+                    }
+                    if(resizeBaseline && legacyPortion){
+                        check(near(left,0) && near(low,height*(1-legacyPortion)) && near(paintWidth,width*legacyPortion)
+                            && near(paintHeight,height*legacyPortion) && frame.colors.join()==='1,0,0,0',name+' baseline shape');
+                    }
+                    check(near(left,0) && near(low,0) && near(left+paintWidth,width) && near(low+paintHeight,height)
+                        && frame.colors.join()==='1,2,4,3',name);
                 }
                 return row;
             }
@@ -79,7 +102,7 @@ try{
                 return Math.abs(canvas.width-box.width*devicePixelRatio)<=1 &&
                     Math.abs(canvas.height-box.height*devicePixelRatio)<=1;
             });
-            await capture('landscape/full-width',1);
+            await capture('landscape/full-width',baseline?1:resizeBaseline?6:5);
             await page.setViewportSize(landscapeStart?portrait:landscape);
             await page.locator('#stage').evaluate((stage,portraitNow)=>{
                 // Synthetic notch and home indicator belong outside the picture.
@@ -94,9 +117,11 @@ try{
             await page.waitForFunction(()=>window.probe.exit===0,undefined,{timeout:5000});
         }finally{await context.close();}
     }
-    if(report)await writeFile(report,JSON.stringify({baseline,rows,failures},null,2)+'\n');
+    if(report)await writeFile(report,JSON.stringify({baseline,resizeBaseline,rows,failures},null,2)+'\n');
     const labels=[...new Set(failures.map(f=>f.what))];
     console.log(rows.length+' measured phases; '+failures.length+' failing checks'+(labels.length?' ('+labels.join(', ')+')':''));
     if(baseline)assert(failures.some(f=>f.what==='saved-fullscreen movie coverage'),'Expected the old fullscreen presentation defect');
+    else if(resizeBaseline)assert.deepEqual(failures,devices.flatMap(([dpr])=>resizeFrames.filter(f=>f.legacyPortion)
+        .map(f=>({dpr,step:'landscape/full-width',what:f.name}))));
     else assert.deepEqual(failures,[]);
 }finally{await browser?.close();await new Promise(ok=>server.close(ok));}
