@@ -1,26 +1,36 @@
 import assert from 'node:assert/strict';
 
-async function swipeEdge(page, from, to) {
+async function touchGesture(page, sequence) {
     if (process.env.WEBKIT !== '1') {
         const input = await page.context().newCDPSession(page);
         try {
-            for (const [type, points] of [['touchStart',[from]],['touchMove',[to]],['touchEnd',[]]]) {
-                await input.send('Input.dispatchTouchEvent',{type,touchPoints:points});
-            }
+            for (const [type,touchPoints] of sequence) await input.send('Input.dispatchTouchEvent',{type,touchPoints});
         } finally { await input.detach(); }
         return;
     }
-    // Playwright WebKit exposes real taps but no swipe driver. Deliver the
+    // Playwright WebKit has a tap API but no multi-touch or swipe driver. Deliver the
     // same DOM touch sequence to its hit-tested starting target.
-    await page.evaluate(([from,to]) => {
-        const target = document.elementFromPoint(from.x,from.y);
-        for (const [type,at] of [['touchstart',from],['touchmove',to],['touchend',to]]) {
-            const finger = {identifier:1,clientX:at.x,clientY:at.y};
-            const e = new Event(type,{bubbles:true,cancelable:true});
-            Object.assign(e,{changedTouches:[finger],touches:type==='touchend'?[]:[finger]});
-            target.dispatchEvent(e);
+    await page.evaluate(steps => {
+        const {x,y} = steps[0][1][0];
+        const target = document.elementFromPoint(x,y);
+        let previous = [];
+        for (const [type,points] of steps) {
+            const touches = points.map(({x,y,id = 1}) => ({identifier:id,clientX:x,clientY:y}));
+            const changedTouches = type === 'touchStart' ? touches.filter(point => !previous.some(old => old.identifier === point.identifier))
+                : type === 'touchMove' ? touches : previous;
+            const event = new Event(type.toLowerCase(),{bubbles:true,cancelable:true});
+            target.dispatchEvent(Object.assign(event,{touches,targetTouches:touches,changedTouches}));
+            previous = touches;
         }
-    }, [from,to]);
+    }, sequence);
+}
+
+const swipeEdge = (page, from, to) => touchGesture(page, [['touchStart',[from]],['touchMove',[to]],['touchEnd',[]]]);
+async function twoFingerGesture(page, a, b, finish) {
+    const sequence = [['touchStart',[a]], ['touchStart',[a,b]]];
+    if (finish === 'drag') sequence.push(['touchMove',[{...a,x:a.x + 24},b]]);
+    sequence.push([finish === 'cancel' ? 'touchCancel' : 'touchEnd', []]);
+    await touchGesture(page, sequence);
 }
 
 // Uses the layout test's synthetic host, never the game module or any game data.
@@ -39,7 +49,7 @@ export async function checkMobilePlay(page) {
     assert((await hint.boundingBox()).y >= box.y+box.height);
     await canvas.evaluate(el => {
         window.touchTrace = []; window.mouseTrace = [];
-        for (const type of ['touchstart','touchend']) el.addEventListener(type, e => {
+        for (const type of ['touchstart','touchmove','touchend','touchcancel']) el.addEventListener(type, e => {
             const rect = el.getBoundingClientRect(), finger=e.changedTouches[0];
             window.touchTrace.push({type,x:(finger.clientX-rect.x)/rect.width,y:(finger.clientY-rect.y)/rect.height,canceled:e.defaultPrevented});
         });
@@ -79,12 +89,32 @@ export async function checkMobilePlay(page) {
     assert(!await panel.isVisible());
     assert.equal(await page.evaluate(() => window.touchTrace.length),4);
 
+    const a = {x:Math.round(box.x+box.width*.33),y:Math.round(box.y+box.height*.46),id:1};
+    const b = {x:Math.round(box.x+box.width*.53),y:Math.round(box.y+box.height*.56),id:2};
+    await page.evaluate(() => { window.touchTrace=[]; window.mouseTrace=[]; });
+    await twoFingerGesture(page,a,b,'tap');
+    const gesture = await page.evaluate(() => ({touches:window.touchTrace,buttons:window.mouseTrace}));
+    assert.deepEqual(gesture.touches,[]); // SDL sees no finger events to turn into left clicks.
+    assert.deepEqual(gesture.buttons.map(e => [e.type,e.button]),[['mousedown',2],['mouseup',2]]);
+    near(gesture.buttons[0].x,.43,.01); near(gesture.buttons[0].y,.51,.01);
+    for (const invalid of ['drag','cancel']) {
+        await page.evaluate(() => { window.touchTrace=[]; window.mouseTrace=[]; });
+        await twoFingerGesture(page,a,b,invalid);
+        assert.deepEqual(await page.evaluate(() => [window.touchTrace,window.mouseTrace]),[[],[]]);
+    }
+    await page.touchscreen.tap(a.x,a.y);
+    assert.deepEqual(await page.evaluate(() => window.touchTrace.map(e => [e.type,e.canceled])),
+        [['touchstart',true],['touchend',true]]);
+    await page.evaluate(() => { window.touchTrace=[]; window.mouseTrace=[]; });
+    await touchGesture(page,[['touchStart',[a]],['touchMove',[{...a,x:a.x + 24}]],['touchEnd',[]]]);
+    assert.deepEqual(await page.evaluate(() => window.touchTrace.map(e => e.type)), ['touchstart','touchmove','touchend']);
+    assert.deepEqual(await page.evaluate(() => window.mouseTrace),[]);
+
     // The SDL listener receives CSS-only size changes, including insets.
     await page.evaluate(() => { window.cssResizes=0; window.addEventListener('resize',()=>++window.cssResizes); });
-    await stage.evaluate(el => el.style.setProperty('--wa2-window-width','320px'));
+    await insets(0,22,21,220);
     await page.waitForFunction(() => window.cssResizes>0);
-    box=await canvas.boundingBox(); near(box.width,320); near(box.height,180);
-    await stage.evaluate(el => el.style.removeProperty('--wa2-window-width'));
+    box=await canvas.boundingBox(); near(box.width,602); near(box.height,602*9/16);
 
     await page.setViewportSize({width:390,height:844}); await insets(47,0,34,0);
     await page.evaluate(() => {

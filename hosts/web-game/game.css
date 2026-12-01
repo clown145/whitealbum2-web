@@ -252,8 +252,7 @@ button:disabled { cursor: default; }
   --stage-height: 100vh;
   --playable-width: calc(100vw - var(--safe-left) - var(--safe-right));
   --playable-height: calc(var(--stage-height) - var(--safe-top) - var(--safe-bottom));
-  --picture-width: min(var(--playable-width), calc(var(--playable-height) * 16 / 9),
-    var(--wa2-window-width, 100vw), calc(var(--wa2-window-height, var(--stage-height)) * 16 / 9));
+  --picture-width: min(var(--playable-width), calc(var(--playable-height) * 16 / 9));
   position: fixed; inset: 0; height: var(--stage-height); padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   display: grid; place-items: center; background: #000; overflow: hidden; overscroll-behavior: none;
 }
@@ -264,7 +263,10 @@ button:disabled { cursor: default; }
   background: #000; outline: none; touch-action: none; user-select: none; -webkit-touch-callout: none;
 }
 #rotate-hint, #menu-dock #touch-secondary { display: none; }
-#wa2-widgets { position: absolute; inset: 0; pointer-events: none; color-scheme: light; color: CanvasText; }
+#wa2-widgets {
+  --dialog-surface: #192332; --dialog-control: #28394d; --dialog-line: #687d96; --dialog-accent: #a7caff;
+  position: absolute; inset: 0; pointer-events: none; color-scheme: dark; color: #edf2fa;
+}
 #wa2-widgets dialog { pointer-events: auto; z-index: 1001; }
 #wa2-widgets :is(.wa2-model-dialog, .wa2-message-dialog) {
   --dialog-height: calc(var(--visible-height, var(--stage-height)) - var(--safe-top) - var(--safe-bottom) - 1rem);
@@ -274,16 +276,36 @@ button:disabled { cursor: default; }
     auto calc(var(--visible-left, 0px) + var(--safe-left) + .5rem);
   margin: 0 auto; max-width: calc(var(--visible-width, 100vw) - var(--safe-left) - var(--safe-right) - 1rem);
   max-height: var(--dialog-height); overflow: auto; overscroll-behavior: contain;
-  font: 14px/1.4 system-ui, sans-serif; border: 1px solid #77818b; border-radius: .45rem;
+  font: 14px/1.4 system-ui, sans-serif; border: 1px solid var(--dialog-line); border-radius: .45rem;
+  color: inherit; background: var(--dialog-surface); box-shadow: 0 .6rem 1.6rem #0008;
 }
 #wa2-widgets .wa2-model-dialog { padding: 0; }
 #wa2-widgets .wa2-model-dialog[open] { display: flex; flex-direction: column; }
-.wa2-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .15rem .3rem .15rem .75rem; border-bottom: 1px solid #aaa; }
+.wa2-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .15rem .3rem .15rem .75rem; border-bottom: 1px solid var(--dialog-line); background: #212e40; }
 .wa2-dialog-heading h2, .wa2-message-dialog h2 { font-size: 1.1rem; margin: 0; overflow-wrap: anywhere; }
-.wa2-dialog-heading button { min-width: 44px; min-height: 44px; flex: none; background: transparent; color: inherit; border: 0; font-size: 1.4rem; }
+.wa2-dialog-heading button { min-width: 44px; min-height: 44px; flex: none; background: transparent; color: inherit; border: 0; border-radius: .3rem; font-size: 1.4rem; }
 .wa2-dialog-viewport { max-width: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding: .35rem; }
 .wa2-dialog-viewport > div { position: relative; }
+.wa2-dialog-viewport :is(button, input:not([type=range], [type=checkbox], [type=radio]), textarea, select), .wa2-dialog-actions > button {
+  color: inherit; background: var(--dialog-control); border: 1px solid var(--dialog-line); border-radius: .3rem;
+}
+.wa2-dialog-viewport button, .wa2-dialog-actions > button { padding: 0 .45rem; line-height: 1.2; }
+.wa2-dialog-viewport fieldset { min-inline-size: 0; border: 1px solid var(--dialog-line); border-radius: .3rem; }
+.wa2-dialog-viewport label { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
+.wa2-dialog-viewport label > input {
+  margin: 0; flex: 0 0 auto; width: 1.2rem; height: 1.2rem; max-height: 100%; accent-color: var(--dialog-accent);
+}
+.wa2-trackbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: .35rem; }
+.wa2-trackbar[data-vertical] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) max-content; justify-items: center; }
+.wa2-trackbar input { width: 100%; height: 100%; min-width: 0; min-height: 0; margin: 0; accent-color: var(--dialog-accent); cursor: pointer; }
+.wa2-trackbar[data-vertical] input { writing-mode: vertical-lr; }
+.wa2-trackbar output { color: #c6d8ee; font-size: .8rem; font-variant-numeric: tabular-nums; text-align: end; }
+.wa2-trackbar:not([data-vertical]) output { min-width: 4ch; }
+#wa2-widgets dialog button:not(:disabled):hover, #wa2-widgets dialog button[data-default] { background: #334864; }
+#wa2-widgets dialog :disabled { opacity: .6; cursor: default; }
+#wa2-widgets dialog :focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: -1px; }
 #wa2-widgets .wa2-message-dialog { bottom: calc(var(--stage-height) - var(--visible-top, 0px) - var(--visible-height, var(--stage-height)) + var(--safe-bottom) + .5rem); margin-block: auto; }
+.wa2-message-dialog::backdrop { background: #080c12a8; }
 .wa2-message-dialog p { overflow-wrap: anywhere; }
 .wa2-dialog-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .35rem; }
 .wa2-dialog-actions > button { min-width: 44px; min-height: 44px; }
@@ -308,7 +330,10 @@ button:disabled { cursor: default; }
 .wa2-submenu details[open] > summary::after { content: ' ▾'; }
 #menu-dock :is(button, summary):hover, #menu-dock details[open] > summary { background: #334864; }
 #menu-dock button:disabled { color: #a0a9b8; opacity: .65; }
-#open-settings { white-space: nowrap; }
+#stage-actions { display: flex; flex-wrap: wrap; justify-content: end; align-items: stretch; }
+#stage-actions > button { white-space: nowrap; }
+#background-audio { display: flex; align-items: center; gap: .45rem; padding: .46rem .72rem; cursor: pointer; }
+#mute-background { margin: 0; accent-color: #a7caff; }
 #status { margin: 0; position: fixed; z-index: 3; inset: auto 50% max(.75rem, env(safe-area-inset-bottom)); transform: translateX(50%); width: max-content; max-width: 94vw; padding: .4rem .7rem; border-radius: .3rem; background: #192332e8; overflow-wrap: anywhere; pointer-events: none; }
 #status:empty { display: none; }
 .wa2-window-prompt { position: absolute; z-index: 4; top: calc(var(--safe-top) + 3.25rem); left: var(--safe-left); right: var(--safe-right); display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem; align-items: center; width: fit-content; max-width: calc(var(--playable-width) - 1rem); margin-inline: auto; padding: .2rem .4rem; border-radius: .45rem; background: #192332f5; color: #edf2fa; pointer-events: auto; }
@@ -327,22 +352,26 @@ button:disabled { cursor: default; }
   #menu-dock #menu-toggle:focus-visible[aria-expanded=false] {
     width: auto; height: auto; min-height: 44px; padding: .46rem .72rem; opacity: 1;
   }
-  #menu-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; padding: 0; box-shadow: 0 4px 14px #0008; }
-  #game-menus { grid-column: 1 / -1; }
+  #menu-panel { display: block; padding: 0; box-shadow: 0 4px 14px #0008; }
   #menu-panel .wa2-game-menu { position: relative; display: flex; flex-wrap: nowrap; }
   #menu-panel .wa2-game-menu > :is(details, button) { position: static; flex: 1 1 auto; min-width: 0; }
   #menu-panel :is(button, summary) { display: block; min-height: 44px; overflow-wrap: anywhere; }
   #menu-panel .wa2-game-menu > button, #menu-panel .wa2-game-menu > details > summary {
     padding: .5rem .18rem; align-content: center; text-align: center; font-size: clamp(.8rem, 3.6vw, .95rem);
   }
-  #menu-dock #touch-secondary, #menu-dock #open-settings {
-    display: block; text-align: center; border-top: 1px solid #ffffff30; font-size: .85rem;
+  #stage-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #stage-actions > :is(button, label) {
+    min-height: 44px; text-align: center; white-space: normal; border-top: 1px solid #ffffff30; font-size: .85rem;
   }
+  #menu-dock #touch-secondary { display: block; }
+  #background-audio { justify-content: center; }
+  #toggle-fullscreen[hidden] + #open-settings { grid-column: 1 / -1; }
   #menu-panel .wa2-game-menu > details > .wa2-submenu {
     position: absolute; inset: 100% 0 auto; min-width: 0; max-width: none;
     max-height: calc(var(--playable-height) - 44px); overflow: auto; overscroll-behavior: contain;
   }
   .wa2-dialog-viewport :is(input[type=text], input[type=password], textarea, select) { font-size: 16px; }
+  .wa2-dialog-viewport label > input { width: 1.4rem; height: 1.4rem; }
 }
 @media (hover: none) and (max-width: 48rem) and (max-aspect-ratio: 4/5) {
   #rotate-hint { display: block; position: absolute; margin: 0; left: var(--safe-left); right: var(--safe-right); text-align: center;

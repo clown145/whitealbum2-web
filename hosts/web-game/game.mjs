@@ -38,6 +38,9 @@ function windowNotice(message) {
 }
 const dock = byId('menu-dock'), panel = byId('menu-panel'), toggle = byId('menu-toggle');
 const dismiss = byId('menu-dismiss');
+const fullscreenButton = byId('toggle-fullscreen'), muteBackground = byId('mute-background');
+const mutePreference = 'wa2-mute-background';
+try { muteBackground.checked = localStorage.getItem(mutePreference) === '1'; } catch { /* Optional preference. */ }
 let liveWidgets;
 const pageUrl = new URL(location.href);
 const localDevelopment = ['localhost', '127.0.0.1', '[::1]'].includes(pageUrl.hostname);
@@ -81,6 +84,11 @@ function closeMenu(restore = dock.contains(document.activeElement)) {
     toggle.setAttribute('aria-expanded', 'false');
     for (const group of panel.querySelectorAll('details[open]')) group.open = false;
     if (restore && !stage.hidden && !document.querySelector('dialog[open]')) canvas.focus({ preventScroll: true });
+}
+function renderFullscreen({fullscreen, supported}) {
+    fullscreenButton.hidden = !supported;
+    fullscreenButton.dataset.text = fullscreen ? 'exitFullscreen' : 'enterFullscreen';
+    fullscreenButton.textContent = copy[fullscreenButton.dataset.text];
 }
 function closeAfterLeave() {
     if (!panel.hidden && menuInput === 'mouse' && !closeTimer) {
@@ -232,8 +240,12 @@ launcher.addEventListener('submit', async event => {
     byId('settings').disabled = true;
     let audio, widgets, prefetch, store, enteredFactory = false, gameError, sessionEnded = false;
     let releaseSaveLock;
-
-    const visibility = () => prefetch?.setVisible(!document.hidden);
+    const sessionEvents = new AbortController();
+    function protectProgress(event) {
+        if (stage.hidden || sessionEnded) return;
+        event.preventDefault();
+        event.returnValue = true;
+    }
 
     async function holdSaveLock(root) {
         if (sessionEnded) return;
@@ -257,7 +269,7 @@ launcher.addEventListener('submit', async event => {
         if (!enteredFactory || runtimeExited) releaseSaveLock?.();
         if (sessionEnded) return;
         sessionEnded = true;
-        document.removeEventListener('visibilitychange', visibility);
+        sessionEvents.abort();
         prefetch?.dispose();
         store?.stopMediaReadAhead();
         const audioClosed = audio && audio.state !== 'closed' ? audio.close().catch(() => {}) : Promise.resolve();
@@ -317,17 +329,39 @@ launcher.addEventListener('submit', async event => {
             const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: tag });
             prefetch = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);
             globalThis.wa2PrefetchStats = () => prefetch.stats();
-            document.addEventListener('visibilitychange', visibility);
-            visibility();
         } catch (error) {
             console.warn('WA2 resource prediction unavailable', error);
         }
-        widgets = createBrowserWidgets(byId('wa2-widgets'),
-            (send, changed, locale) => browserWindowMenu(stage, send, windowNotice, changed, locale), tag);
+        let windowMenu;
+        widgets = createBrowserWidgets(byId('wa2-widgets'), (send, changed, locale) => {
+            windowMenu = browserWindowMenu(stage, send, windowNotice, state => {
+                changed(state);
+                renderFullscreen(state);
+            }, locale);
+            return windowMenu;
+        }, tag);
+        renderFullscreen(windowMenu.state());
+        const {signal} = sessionEvents;
+        const updateMute = () => output.setMuted(muteBackground.checked && document.hidden);
+        document.addEventListener('visibilitychange', () => {
+            prefetch?.setVisible(!document.hidden);
+            updateMute();
+        }, {signal});
+        muteBackground.addEventListener('change', () => {
+            updateMute();
+            try { localStorage.setItem(mutePreference, muteBackground.checked ? '1' : '0'); } catch { /* Optional preference. */ }
+        }, {signal});
+        fullscreenButton.addEventListener('click', () => {
+            closeMenu(true);
+            windowMenu.toggle();
+        }, {signal});
+        prefetch?.setVisible(!document.hidden);
+        updateMute();
         liveWidgets = widgets;
         progress.hidden = true;
         byId('launch-screen').hidden = true;
         stage.hidden = false;
+        window.addEventListener('beforeunload', protectProgress, {signal});
         canvas.focus({ preventScroll: true });
         status(copy.loadGame);
         enteredFactory = true;

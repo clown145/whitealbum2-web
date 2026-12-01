@@ -102,6 +102,10 @@ export async function createWorkletOutput(context) {
 class WorkletOutput {
     constructor(context) {
         this.context = context;
+        // Mute the mixed output after the worklets. Their queues, clocks and
+        // counters continue to run independently of the page's volume.
+        this.masterGain = context.createGain();
+        this.masterGain.connect(context.destination);
         this.devices = new Map();
         this.nextId = 1;
         this.totals = Object.fromEntries(additive.map(name => [name, 0]));
@@ -111,6 +115,10 @@ class WorkletOutput {
             // A closed context has permanently stopped its rendering thread.
             if (context.state === 'closed') for (const device of this.devices.values()) this.stopped(device);
         });
+    }
+
+    setMuted(muted) {
+        this.masterGain.gain.value = muted ? 0 : 1;
     }
 
     open(heap, samples, read, written, fence, capacity) {
@@ -132,7 +140,7 @@ class WorkletOutput {
                 this.error = '浏览器音频处理器出现异常。';
                 this.stopped(device);
             };
-            node.connect(this.context.destination);
+            node.connect(this.masterGain);
             this.devices.set(id, device);
             return id;
         } catch (error) {

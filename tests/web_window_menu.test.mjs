@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {browserWindowMenu} from '../platform/web/window-menu.mjs';
 
-function fixture({legacy = false, supported = true, active = true, language} = {}) {
-    const doc = new EventTarget(), sent = [], notices = [], style = new Map();
+function fixture({legacy = false, supported = true, active = true, ready = true, language} = {}) {
+    const doc = new EventTarget(), sent = [], notices = [], changes = [], style = new Map();
     doc.defaultView = {navigator:{userActivation:{isActive:active}}};
     doc.querySelector = () => null;
     const stage = {ownerDocument:doc, contains:() => true,
@@ -26,8 +26,13 @@ function fixture({legacy = false, supported = true, active = true, language} = {
             return new Promise(resolve => { onLeave = resolve; });
         };
     }
-    const menu = browserWindowMenu(stage, id => sent.push(id), text => notices.push(text), undefined, language);
-    return {doc, stage, menu, sent, notices, style, change, requests:() => requests, exits:() => exits,
+    const menu = browserWindowMenu(stage, id => {
+        if (!ready) return false;
+        sent.push(id);
+        return true;
+    }, text => notices.push(text), state => changes.push(state), language);
+    return {doc, stage, menu, sent, notices, changes, style, change, requests:() => requests, exits:() => exits,
+        connect:() => { ready = true; },
         enter:() => { change(true); onEnter?.resolve(); }, leave:() => { change(false); onLeave?.(); },
         deny:() => onEnter.reject(new Error('Denied'))};
 }
@@ -40,26 +45,27 @@ test('fullscreen failures use the selected game language', () => {
     }
 });
 for (const legacy of [false,true]) {
-    test((legacy ? 'void WebKit' : 'standard')+' full/window commands wait for actual transitions and Esc restores window size', async () => {
+    test((legacy ? 'void WebKit' : 'standard')+' fullscreen commands wait for actual transitions and Escape restores fit window', async () => {
         const f = fixture({legacy});
         f.menu.observe([{id:0,children:[{id:40059,state:8}]}]);
-        assert.equal(f.style.get('--wa2-window-width'),'1024px');
-        assert.ok(f.menu.command(40002));
+        assert.ok(f.menu.toggle());
         await Promise.resolve();
         assert.deepEqual(f.sent, []);
+        assert.deepEqual(f.changes, []);
         f.enter();
         assert.deepEqual(f.sent,[40002]);
-        assert.equal(f.style.has('--wa2-window-width'),false);
+        assert.deepEqual(f.changes.map(value => value.fullscreen),[true]);
         f.menu.command(40002,true); // Guest dispatch of our own command.
         f.change(false); // Escape or OS gesture.
-        assert.deepEqual(f.sent,[40002,40059]);
-        assert.equal(f.style.get('--wa2-window-height'),'576px');
-        f.menu.command(40002); f.enter();
-        f.menu.command(40061);
-        assert.notEqual(f.sent.at(-1),40061);
+        assert.deepEqual(f.sent,[40002,40004]);
+        f.menu.command(40004,true);
+        f.menu.toggle(); f.enter();
+        f.menu.toggle();
+        assert.equal(f.sent.at(-1),40002);
         f.leave();
-        assert.deepEqual(f.sent,[40002,40059,40002,40061]);
-        assert.equal(f.style.get('--wa2-window-width'),'800px');
+        assert.deepEqual(f.sent,[40002,40004,40002,40004]);
+        assert.deepEqual(f.changes.map(value => value.fullscreen),[true,false,true,false]);
+        assert.equal(f.style.size,0);
         assert.equal(f.menu.command(40068), false);
         f.menu.dispose();
     });
@@ -83,7 +89,7 @@ test('denial, unsupported mode and gestureless in-game requests keep the origina
         f.menu.dispose();
     }
 });
-test('automatic and explicit 1280-window modes keep distinct sizes through browser Escape', () => {
+test('default and explicit fit never set a CSS size cap', () => {
     const f = fixture();
     f.menu.observe([{id:40004,state:8}]);
     assert.equal(f.style.size,0);
@@ -91,7 +97,7 @@ test('automatic and explicit 1280-window modes keep distinct sizes through brows
     f.menu.command(40004,true);
     assert.equal(f.style.size,0);
     f.menu.command(40004);
-    assert.equal(f.style.get('--wa2-window-width'),'1280px');
+    assert.equal(f.style.size,0);
     f.menu.dispose();
 });
 test('legacy fullscreen entry arriving after disposal releases the stage without posting commands', () => {
@@ -122,11 +128,11 @@ test('the last original OPTIONS command wins during a pending browser transition
     f.enter();
     assert.equal(f.exits(),1);
     f.leave();
-    assert.deepEqual(f.sent,[]);              // Both commands already reached the guest.
-    assert.equal(f.style.get('--wa2-window-width'),'800px');
+    assert.deepEqual(f.sent,[40004]);         // Replace the legacy window size.
+    assert.equal(f.style.size,0);
     f.menu.dispose();
 });
-test('menu refresh preserves the guest window size without exiting fullscreen', () => {
+test('a refreshed legacy size preserves real fullscreen and Escape restores fit', () => {
     const f = fixture();
     const draw = size => f.menu.observe([{id:0,children:[
         {id:40002,state:1}, ...[40004,40059,40061].map(id => ({id,state:id === size ? 8 : 0})),
@@ -137,8 +143,8 @@ test('menu refresh preserves the guest window size without exiting fullscreen', 
     assert.equal(f.exits(),0);
     assert.equal(f.style.size,0);
     f.change(false);
-    assert.deepEqual(f.sent,[40059]);
-    assert.equal(f.style.get('--wa2-window-width'),'1024px');
+    assert.deepEqual(f.sent,[40004]);
+    assert.equal(f.style.size,0);
     f.menu.dispose();
 });
 function nativeMenu(guestFull, windowId) {
@@ -147,28 +153,51 @@ function nativeMenu(guestFull, windowId) {
     }))];
 }
 for (const deviceFirst of [true,false]) {
-    test('honor the restored size after both the menu and device exist, device first = ' + deviceFirst, () => {
-        const f = fixture();
-        f.menu.observe(nativeMenu(false,0));
-        if (deviceFirst) f.menu.initialPresentation(false);
-        f.menu.observe(nativeMenu(true,40059));
-        if (!deviceFirst) f.menu.initialPresentation(true);
-        f.menu.observe(nativeMenu(true,40059));
-        f.menu.initialPresentation(true);
-        assert.equal(f.requests(),0);
-        assert.deepEqual(f.sent,[40059]);
-        f.menu.command(40059,true);
-        f.menu.observe(nativeMenu(false,40059));
-        assert.equal(f.style.size,0);
-        assert.deepEqual(f.menu.state(),{fullscreen:false,windowCommand:40059,supported:true});
-        f.menu.dispose();
+    test('normalize the saved mode and size after both menu and device are ready, device first = ' + deviceFirst, () => {
+        for (const [guestFull, size] of [[true,40004],[true,40059],[false,40061]]) {
+            const f = fixture();
+            f.menu.observe(nativeMenu(false,0));
+            if (deviceFirst) f.menu.initialPresentation(true);
+            f.menu.observe(nativeMenu(guestFull,size));
+            if (!deviceFirst) f.menu.initialPresentation(true);
+            f.menu.observe(nativeMenu(guestFull,size));
+            f.menu.initialPresentation(true);
+            assert.equal(f.requests(),0);
+            assert.deepEqual(f.sent,[40004]);
+            f.menu.command(40004,true);
+            f.menu.observe(nativeMenu(false,40004));
+            assert.equal(f.style.size,0);
+            assert.deepEqual(f.menu.state(),{fullscreen:false,windowCommand:40004,supported:true});
+            f.menu.dispose();
+        }
     });
 }
 test('a matching windowed preference needs no command or device reset', () => {
     const f = fixture();
-    f.menu.observe(nativeMenu(false,40061));
+    f.menu.observe(nativeMenu(false,40004));
     f.menu.initialPresentation(true);
     assert.deepEqual(f.sent,[]);
-    assert.equal(f.style.get('--wa2-window-width'),'800px');
+    assert.equal(f.style.size,0);
+    f.menu.dispose();
+});
+test('fullscreen opened before the guest connects is synchronized after startup', () => {
+    const f = fixture({ready:false});
+    f.menu.toggle(); f.enter();
+    assert.deepEqual(f.sent,[]);
+    f.connect();
+    f.menu.observe(nativeMenu(false,40059));
+    f.menu.initialPresentation(true);
+    assert.deepEqual(f.sent,[40002]);
+    f.menu.command(40002,true);
+    f.change(false);
+    assert.deepEqual(f.sent,[40002,40004]);
+    f.menu.dispose();
+});
+test('OPTIONS fit-window command exits fullscreen without an extra guest command', () => {
+    const f = fixture();
+    f.menu.command(40002,true); f.enter();
+    f.menu.command(40004,true); f.leave();
+    assert.deepEqual(f.sent,[]);
+    assert.deepEqual(f.changes.map(value => value.fullscreen),[true,false]);
     f.menu.dispose();
 });

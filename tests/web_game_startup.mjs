@@ -17,13 +17,19 @@ try {
     const context = await browser.newContext();
     for (const run of ['cold', 'warm']) {
         const page = await context.newPage();
-        let start, requests = 0, bytes = 0, timer, first;
+        let start, requests = 0, bytes = 0, bundles = 0, bundleBytes = 0, timer, first;
         const archives = new Set();
         const finished = new Promise((ok, fail) => {
             timer = setTimeout(() => fail(new Error('Timed out waiting for 120 submitted frames')), 180000);
             page.on('pageerror', fail);
             page.on('response', response => {
                 const path = new URL(response.url()).pathname;
+                if (/^\/startup\/[0-9a-f]{64}\.bin$/.test(path)) {
+                    if (response.status() !== 200) return fail(new Error('Unexpected startup bundle HTTP ' + response.status()));
+                    ++bundles;
+                    bundleBytes += Number(response.headers()['content-length']);
+                    return;
+                }
                 if (!path.startsWith('/local/') || path.endsWith('.json')) return;
                 if (response.status() !== 206) return fail(new Error('Unexpected HTTP ' + response.status() + ' for ' + path));
                 ++requests;
@@ -39,7 +45,8 @@ try {
                 const elapsedMs = Math.round(performance.now() - start);
                 const stats = JSON.parse(match[2]);
                 if (match[1] === '1') first = { elapsedMs, ...stats };
-                if (match[1] === '120') ok({ run, first, frame120: { elapsedMs, ...stats }, requests, bytes, files: archives.size });
+                if (match[1] === '120') ok({ run, first, frame120: { elapsedMs, ...stats },
+                    requests, bytes, files: archives.size, bundles, bundleBytes });
             });
         });
         try {
@@ -48,7 +55,8 @@ try {
                 await page.locator('#launcher button[type=submit]').click();
             })()]);
             assert.ok(result.first && Number.isFinite(result.first.elapsedMs));
-            if (run === 'cold') assert.ok(requests > 0 && bytes > 0);
+            if (run === 'cold') assert.ok((bundles > 0 && bundleBytes > 0) || (requests > 0 && bytes > 0),
+                'Cold startup must read startup bundles or PAK ranges');
             console.log(JSON.stringify(result));
         } finally {
             clearTimeout(timer);

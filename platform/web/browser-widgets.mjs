@@ -4,6 +4,34 @@ import { widgetCaption, widgetStrings } from './widget-labels.mjs';
 const wmCommand = 0x111;
 const wmClose = 0x10;
 const label = value => value.replace(/&&|&/g, match => match === '&&' ? '&' : '');
+const menuSeparator = 0x800;
+const windowSizes = new Set([40004, 40059, 40061]);
+const hiddenMenuCommands = new Set([
+  40001, // Exit is available from Launch settings.
+  40025, 40026, 40027, // PC version information, system information and Leaf website.
+  40044, 40042, 40054, 40055, 40066, 40067, // Desktop D3D settings.
+  40059, 40061, // The browser always fits the available window.
+]);
+
+function browserMenuItems(items, fullscreenSupported) {
+  const visible = [];
+  let separator;
+  for (const item of items) {
+    if (item.type & menuSeparator) { separator = item; continue; }
+    if (hiddenMenuCommands.has(item.id) || (item.id === 40002 && !fullscreenSupported)) continue;
+    let entry = item;
+    if (item.children.length) {
+      const children = browserMenuItems(item.children, fullscreenSupported);
+      if (!children.length) continue;
+      const windowSizePopup = item.children.every(child => child.type & menuSeparator || windowSizes.has(child.id));
+      entry = windowSizePopup && children.length === 1 ? children[0] : { ...item, children };
+    }
+    if (separator && visible.length) visible.push(separator);
+    separator = undefined;
+    visible.push(entry);
+  }
+  return visible;
+}
 
 function iconUrl(icon) {
   const { width, height, dib } = icon;
@@ -36,7 +64,9 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
   const captionText = value => widgetCaption(label(value), language);
   let sink, reply, activeMessage, mainWindow, help, closeRequested = false;
   const windowMenu = createWindowMenu?.(id => {
-    if (mainWindow) message(mainWindow, wmCommand, id);
+    if (!mainWindow || !sink) return false;
+    message(mainWindow, wmCommand, id);
+    return true;
   }, refreshDisplayItems, language);
   function requestClose() {
     if (mainWindow && sink) message(mainWindow, wmClose);
@@ -91,6 +121,7 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
     if (type === '#128' && [0, 1, 11].includes(kind)) {
       node = input = element('button');
       input.type = 'button';
+      if (kind === 1) input.dataset.default = '';
       node.onclick = () => command(dialog, c);
       apply = model => { node.textContent = captionText(model.text); };
     } else if (type === '#128' && [2, 3, 4, 5, 6, 9].includes(kind)) {
@@ -159,18 +190,37 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
         input.selectedIndex = model.selection;
       };
     } else if (type === 'msctls_trackbar32') {
-      node = input = element('input');
+      node = element('div');
+      node.className = 'wa2-trackbar';
+      input = element('input');
       input.type = 'range';
       const vertical = !!(c.style & 2);
-      if (vertical) { input.style.writingMode = 'vertical-lr'; }
+      if (vertical) {
+        node.dataset.vertical = '';
+        input.setAttribute('aria-orientation', 'vertical');
+      }
+      const value = element('output');
+      value.setAttribute('aria-hidden', 'true');
+      node.append(input, value);
+      function showValue() {
+        const text = input.min === '0' && input.max === '100' ? input.value + '%' : input.value;
+        value.value = text;
+        input.setAttribute('aria-valuetext', text);
+      }
       function slide(code) {
+        showValue();
         const position = Number(input.value);
         state(dialog, c, 3, position);
         message(dialog.token, vertical ? 0x115 : 0x114, code | ((position & 65535) << 16), c.token);
       }
       input.oninput = () => slide(5);
       input.onchange = () => slide(8);
-      apply = model => { input.min = model.minimum; input.max = model.maximum; input.value = model.position; };
+      apply = model => {
+        input.min = model.minimum;
+        input.max = model.maximum;
+        input.value = model.position;
+        showValue();
+      };
     } else {
       throw new Error('Unsupported browser control ' + c.type + ' (style ' + c.style + ')');
     }
@@ -207,6 +257,19 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
       keep.add(c.token);
       item.apply(c, item);
       const [x, y, w, h] = c.bounds;
+      if (item.type === 'msctls_trackbar32') {
+        let nearbyLabel, nearEdge = -Infinity;
+        for (const control of model.controls) {
+          if (control.type !== '#130' || !control.visible || !control.text.trim()) continue;
+          const [left, top, width, height] = control.bounds;
+          const right = left + width;
+          if (right <= x && right > nearEdge && top < y + h && top + height > y) {
+            nearbyLabel = control.text;
+            nearEdge = right;
+          }
+        }
+        item.input.setAttribute('aria-label', captionText(c.text || nearbyLabel || strings.slider));
+      }
       Object.assign(item.node.style, { left: x * 2 + 'px', top: y * 2 + 'px',
         width: Math.max(1, w * 2) + 'px', height: Math.max(1, h * 2) + 'px' });
       item.node.hidden = !c.visible;
@@ -260,7 +323,8 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
 
   function paintMenuItem(node, item, display) {
     const checked = display?.checked ?? Boolean(item.state & 8);
-    node.textContent = (checked ? '✓ ' : '') + captionText(item.text);
+    const caption = item.id === 40004 ? strings.fitWindow : captionText(item.text);
+    node.textContent = (checked ? '✓ ' : '') + caption;
     if (node.tagName === 'BUTTON') {
       node.disabled = display?.disabled ?? Boolean(item.state & 3);
       if (display) node.setAttribute('aria-pressed', String(checked));
@@ -274,15 +338,16 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
   function menu(owner, items) {
     menus.get(owner)?.nav.remove();
     menus.delete(owner);
-    if (!items.length) return;
     windowMenu?.observe(items);
+    items = browserMenuItems(items, windowMenu?.supported ?? true);
+    if (!items.length) return;
     const nav = element('nav');
     const displayItems = [];
     nav.className = 'wa2-game-menu';
     nav.setAttribute('aria-label', strings.menu);
     function add(parent, entries) {
       for (const item of entries) {
-        if (item.type & 0x800) { parent.append(element('hr')); continue; }
+        if (item.type & menuSeparator) { parent.append(element('hr')); continue; }
         const display = windowMenu?.itemState(item);
         const disabled = display?.disabled ?? Boolean(item.state & 3);
         let node;
@@ -346,7 +411,10 @@ export function createBrowserWidgets(mount, createWindowMenu, language = 'zh-CN'
       button.textContent = strings.answers[id];
       button.onclick = () => finish(id);
       actions.append(button);
-      if (id === defaultId) defaultButton = button;
+      if (id === defaultId) {
+        defaultButton = button;
+        button.dataset.default = '';
+      }
     }
     dialog.onkeydown = dialog.onkeypress = dialog.onkeyup = event => event.stopPropagation();
     dialog.oncancel = event => { event.preventDefault(); if (cancel) finish(cancel); };

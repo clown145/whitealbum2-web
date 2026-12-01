@@ -11,7 +11,7 @@ test('AudioWorklet ring primes, publishes accurate counts and survives pause, wr
             this.consumer = new WorkletRingReader(this.options);
             nodes.push(this);
         }
-        connect() {}
+        connect(destination) { this.destination = destination; }
         disconnect() {}
         quantum(frame) {
             const left = new Float32Array(2), right = new Float32Array(2);
@@ -23,7 +23,9 @@ test('AudioWorklet ring primes, publishes accurate counts and survives pause, wr
     globalThis.AudioWorkletNode = Node;
     try {
         const context = new EventTarget();
-        Object.assign(context, { state: 'running', sampleRate: 100, audioWorklet: { async addModule() {} } });
+        Object.assign(context, { state: 'running', sampleRate: 100, destination: {},
+            createGain: () => masterGain, audioWorklet: { async addModule() {} } });
+        const masterGain = { gain: { value: 1 }, connect(destination) { assert.equal(destination, context.destination); } };
         const output = await createWorkletOutput(context);
         const memory = new WebAssembly.Memory({ initial: 1, maximum: 3, shared: true });
         const heap = memory.buffer, words = new Uint32Array(heap), samples = new Float32Array(heap, 128, 8);
@@ -38,6 +40,7 @@ test('AudioWorklet ring primes, publishes accurate counts and survives pause, wr
             Atomics.store(words, 1, written);
         };
         const id = open(), node = nodes[0];
+        assert.equal(node.destination, masterGain);
         const expected = (left, right, live = true) => ({ live, left, right });
         assert.deepEqual(node.quantum(0), expected([0,0],[0,0]));
         output.pause(id, false);
@@ -47,7 +50,14 @@ test('AudioWorklet ring primes, publishes accurate counts and survives pause, wr
         Atomics.store(words, 1, 0xfffffffe);
         write([.25, .5, 1]);
         memory.grow(1);
+        output.setMuted(true);
+        assert.equal(masterGain.gain.value, 0);
+        assert.equal(context.state, 'running');
         assert.deepEqual(node.quantum(4), expected([.25,.5],[-.25,-.5]));
+        const mutedStats = output.stats();
+        assert.equal(mutedStats.renderedFrames, 2);
+        output.setMuted(false);
+        assert.equal(masterGain.gain.value, 1);
         output.pause(id, true);
         assert.deepEqual(node.quantum(6), expected([0,0],[0,0]));
         output.pause(id, false);

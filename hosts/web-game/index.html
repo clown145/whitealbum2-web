@@ -97,8 +97,12 @@
           <button type="button" id="menu-toggle" data-text="menu" aria-controls="menu-panel" aria-expanded="false">游戏菜单</button>
           <div id="menu-panel" hidden>
             <div id="game-menus"></div>
-            <button type="button" id="touch-secondary" data-text="secondary">游戏右键</button>
-            <button type="button" id="open-settings" data-text="settings">启动设置</button>
+            <div id="stage-actions">
+              <button type="button" id="touch-secondary" data-text="secondary">游戏右键</button>
+              <label id="background-audio"><input type="checkbox" id="mute-background"><span data-text="muteBackground">后台自动静音</span></label>
+              <button type="button" id="toggle-fullscreen" aria-keyshortcuts="Alt+Enter" data-text="enterFullscreen" hidden>全屏</button>
+              <button type="button" id="open-settings" data-text="back">返回启动设置</button>
+            </div>
           </div>
         </div>
       </div>

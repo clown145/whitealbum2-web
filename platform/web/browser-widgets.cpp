@@ -86,6 +86,15 @@ public:
     BrowserWidgets() { invoke("connect"); }
     ~BrowserWidgets() override { try { invoke("disconnect"); } catch (...) {} }
     void parent(SDL_Window*, std::uint32_t owner) override { invoke("parent", owner); }
+    std::optional<std::int32_t> system_metric(std::int32_t index) const override {
+        constexpr std::int32_t screen_width = 0; // SM_CXSCREEN
+        constexpr std::int32_t screen_height = 1; // SM_CYSCREEN
+        // The next 16:9 desktop size above 1280×720 leaves room around that
+        // window on both axes. SDL keeps its original display mode for D3D.
+        if (index == screen_width) return 1296;
+        if (index == screen_height) return 729;
+        return std::nullopt;
+    }
     bool presentation_mode(bool windowed) override { invoke("presentationMode", windowed); return true; }
     void menu_command(std::uint32_t owner, std::uint32_t command) override {
         invoke("nativeCommand", owner, std::to_string(command));

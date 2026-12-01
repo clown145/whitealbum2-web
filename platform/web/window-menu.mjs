@@ -2,7 +2,8 @@ import { widgetStrings } from './widget-labels.mjs';
 
 // Display commands in Main's Win32 MENU resources 103 and 104.
 const fullscreen = 40002;
-const sizes = new Map([[40004, [1280,720]], [40059, [1024,576]], [40061, [800,450]]]);
+const fitWindow = 40004;
+const windowCommands = new Set([fitWindow, 40059, 40061]);
 
 export function browserWindowMenu(stage, send, notice, onChange, language = 'zh-CN') {
     const doc = stage.ownerDocument;
@@ -12,49 +13,38 @@ export function browserWindowMenu(stage, send, notice, onChange, language = 'zh-
     const leave = doc.exitFullscreen || doc.webkitExitFullscreen;
     const supported = !!enter && !!leave && (doc.fullscreenEnabled ?? doc.webkitFullscreenEnabled) !== false;
     const listeners = new AbortController();
-    let lastWindow = 40004, capWindowSize = false, explicitWindowSize = false;
-    let hasSavedSize = false, hasDevice = false, startupSynchronized = false;
-    let guestFullscreen, deviceWindowed;
-    let displayedFull = isFull(), displayedWindow = lastWindow;
+    let savedWindowCommand, guestFullscreen, deviceWindowed, startupSynchronized = false;
+    let displayedFull = isFull();
     let pending, handledEnter = false, disposed = false;
     const echoes = [];
 
-    function state() { return {fullscreen:isFull(), windowCommand:lastWindow, supported}; }
+    function state() { return {fullscreen:isFull(), windowCommand:fitWindow, supported}; }
     function refresh() {
         const full = isFull();
-        if (capWindowSize && !full) {
-            const [width,height] = sizes.get(lastWindow);
-            stage.style.setProperty('--wa2-window-width', width+'px');
-            stage.style.setProperty('--wa2-window-height', height+'px');
-        } else {
-            stage.style.removeProperty('--wa2-window-width');
-            stage.style.removeProperty('--wa2-window-height');
-        }
-        if (displayedFull !== full || displayedWindow !== lastWindow) {
+        if (displayedFull !== full) {
             displayedFull = full;
-            displayedWindow = lastWindow;
             onChange?.(state());
         }
     }
-    function post(id) {
-        // The guest procedure echoes messages from the browser's event queue.
-        // A delayed echo must not undo a newer browser transition or size.
-        echoes.push(id);
-        send(id);
-    }
     function syncGuest() {
-        const id = isFull() ? fullscreen : lastWindow;
-        if (echoes.at(-1) !== id) post(id);
+        const id = isFull() ? fullscreen : fitWindow;
+        if (echoes.at(-1) === id) return true;
+        // The guest procedure echoes messages from the browser's event queue.
+        // A delayed echo must not undo a newer browser transition.
+        echoes.push(id);
+        if (send(id) !== false) return true;
+        echoes.pop(); // The shortcut can run before the guest window exists.
+        return false;
     }
     function syncStartup() {
         // The first RT_MENU has no checked size. Main subsequently publishes the
         // saved width and creates its D3D device, in either notification order.
-        if (!disposed && hasDevice && hasSavedSize && !startupSynchronized) {
-            startupSynchronized = true;
-            // The D3D device can be windowed while the game's own menu and
-            // OPTIONS still say fullscreen. Prefer the game's menu when ready.
-            if ((guestFullscreen ?? !deviceWindowed) !== isFull()) syncGuest();
-        }
+        if (disposed || pending || deviceWindowed === undefined || !savedWindowCommand || startupSynchronized) return;
+        // The D3D device can be windowed while the game's own menu and
+        // OPTIONS still say fullscreen. Prefer the game's menu when ready.
+        const full = isFull();
+        const matches = (guestFullscreen ?? !deviceWindowed) === full && (full || savedWindowCommand === fitWindow);
+        startupSynchronized = matches || syncGuest();
     }
     function leaveOwned() {
         if (isFull() && leave) {
@@ -62,16 +52,14 @@ export function browserWindowMenu(stage, send, notice, onChange, language = 'zh-
         }
     }
     function applied(request) {
-        if (request.id !== fullscreen && !request.restore) {
-            lastWindow = request.id;
-            capWindowSize = explicitWindowSize = true;
-        }
         refresh();
-        if (!request.native) post(request.id);
+        if (request.nativeCommand === request.id || syncGuest()) startupSynchronized = true;
+        syncStartup();
     }
     function rejected(request, message) {
         refresh();
-        if (request.native) syncGuest();
+        if (request.nativeCommand && syncGuest()) startupSynchronized = true;
+        syncStartup();
         notice(message);
     }
     function settle(request, ok) {
@@ -87,16 +75,16 @@ export function browserWindowMenu(stage, send, notice, onChange, language = 'zh-
         if (disposed) return;
         if (pending) {
             if (request.id === pending.id) {
-                pending.next = undefined;
                 // The original OPTIONS procedure already has this command.
-                if (request.native) pending.native = true;
+                if (request.nativeCommand || pending.next) pending.nativeCommand = request.nativeCommand;
+                pending.next = undefined;
             } else pending.next = request;
             return;
         }
         const full = request.id === fullscreen;
         if (isFull() === full) { applied(request); return; }
         if (!supported) { rejected(request, strings.fullscreenUnavailable); return; }
-        if (full && request.native && doc.defaultView.navigator.userActivation?.isActive === false) {
+        if (full && request.nativeCommand && doc.defaultView.navigator.userActivation?.isActive === false) {
             rejected(request, strings.gestureRequired);
             return;
         }
@@ -116,8 +104,18 @@ export function browserWindowMenu(stage, send, notice, onChange, language = 'zh-
         if (pending && full === (pending.id === fullscreen)) { settle(pending,true); return; }
         if (disposed || full === displayedFull) return;
         refresh();
-        if (startupSynchronized && !pending) syncGuest();
+        if (!pending && syncGuest()) startupSynchronized = true;
+        syncStartup();
     }
+    function command(id, native = false) {
+        if (id !== fullscreen && !windowCommands.has(id)) return false;
+        if (native && echoes[0] === id) { echoes.shift(); return true; }
+        // OPTIONS can still send the size remembered by an earlier release.
+        // Let the source procedure finish, then restore the fit-window size.
+        switchMode({id:id === fullscreen ? fullscreen : fitWindow, nativeCommand:native ? id : undefined});
+        return true;
+    }
+    function toggle() { return command(isFull() ? fitWindow : fullscreen); }
     doc.addEventListener('fullscreenchange', changed, {signal:listeners.signal});
     doc.addEventListener('webkitfullscreenchange', changed, {signal:listeners.signal});
     for (const type of ['fullscreenerror','webkitfullscreenerror']) {
@@ -134,63 +132,35 @@ export function browserWindowMenu(stage, send, notice, onChange, language = 'zh-
             event.key !== 'Enter' || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         event.preventDefault(); event.stopImmediatePropagation();
         handledEnter = true;
-        if (!event.repeat) {
-            startupSynchronized = true;
-            const restore = isFull();
-            switchMode({id:restore ? lastWindow : fullscreen, native:false, restore});
-        }
+        if (!event.repeat) toggle();
     }, {capture:true,signal:listeners.signal});
 
     return {
-        supported, state,
+        supported, state, command, toggle,
         itemState(item) {
             const full = isFull();
             if (item.id === fullscreen) return {checked:full, disabled:full || !supported};
-            if (sizes.has(item.id)) {
-                const checked = !full && item.id === lastWindow;
-                return {checked, disabled:checked || (!!(item.state & 3) && !(item.state & 8))};
-            }
-            if (item.children?.length && item.children.every(child => sizes.has(child.id))) {
-                return {checked:!full, disabled:false};
-            }
-        },
-        command(id, native = false) {
-            if (id !== fullscreen && !sizes.has(id)) return false;
-            if (native && echoes[0] === id) { echoes.shift(); return true; }
-            // The original graphical OPTIONS handler sends this WM_COMMAND.
-            // D3D startup/restoration is only a readiness signal below.
-            startupSynchronized = true;
-            switchMode({id,native,restore:false});
-            return true;
+            if (item.id === fitWindow) return {checked:!full, disabled:!full};
         },
         initialPresentation(windowed) {
             deviceWindowed = windowed;
-            hasDevice = true;
             syncStartup();
         },
         observe(items) {
-            if (explicitWindowSize) return;
+            if (startupSynchronized) return;
             const checked = new Set();
             let fullItem;
             function visit(entries) {
                 for (const item of entries) {
                     if (item.id === fullscreen) fullItem = item;
-                    if (sizes.has(item.id) && (item.state & 8)) checked.add(item.id);
+                    if (windowCommands.has(item.id) && (item.state & 8)) checked.add(item.id);
                     if (item.children) visit(item.children);
                 }
             }
             visit(items);
             if (checked.size !== 1) return;
-            const [id] = checked;
-            if (fullItem) guestFullscreen = Boolean(fullItem.state & 3);
-            if (!hasSavedSize || id !== lastWindow) {
-                // A remembered size from fullscreen is the guest's fallback.
-                // Only a windowed preference limits the initial CSS viewport.
-                capWindowSize = hasSavedSize || (guestFullscreen !== true && id !== 40004);
-                hasSavedSize = true;
-                lastWindow = id;
-                refresh();
-            }
+            [savedWindowCommand] = checked;
+            guestFullscreen = fullItem ? Boolean(fullItem.state & 3) : undefined;
             syncStartup();
         },
         dispose() {

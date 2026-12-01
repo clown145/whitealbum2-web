@@ -1,6 +1,7 @@
 const widgetText = {
     'zh-CN': {
         menu: '游戏菜单', close: '关闭', homepage: '打开 Leaf 官方网站',
+        fitWindow: '适应窗口（最大化）', slider: '滑块',
         answers: ['', '确定', '取消', '中止', '重试', '忽略', '是', '否'],
         enterFailed: '无法进入全屏，可在游戏菜单中重新选择。', exitFailed: '无法退出全屏，请按 Esc。',
         fullscreenUnavailable: '此浏览器暂不支持全屏显示。',
@@ -8,6 +9,7 @@ const widgetText = {
     },
     'ja-JP': {
         menu: 'ゲームメニュー', close: '閉じる', homepage: 'Leaf 公式サイトを開く',
+        fitWindow: 'ウィンドウに合わせる（最大）', slider: 'スライダー',
         answers: ['', 'OK', 'キャンセル', '中止', '再試行', '無視', 'はい', 'いいえ'],
         enterFailed: '全画面表示に切り替えられませんでした。ゲームメニューからもう一度お試しください。',
         exitFailed: '全画面表示を終了できませんでした。Esc キーを押してください。',
@@ -16,6 +18,7 @@ const widgetText = {
     },
     'en-US': {
         menu: 'Game menu', close: 'Close', homepage: 'Visit the official Leaf website',
+        fitWindow: 'Fit window (maximum)', slider: 'Slider',
         answers: ['', 'OK', 'Cancel', 'Abort', 'Retry', 'Ignore', 'Yes', 'No'],
         enterFailed: 'Could not enter fullscreen. Try again from the game menu.', exitFailed: 'Press Esc to exit fullscreen.',
         fullscreenUnavailable: 'This browser does not support fullscreen.',
@@ -23,6 +26,7 @@ const widgetText = {
     },
     'uk-UA': {
         menu: 'Меню гри', close: 'Закрити', homepage: 'Відкрити офіційний сайт Leaf',
+        fitWindow: 'За розміром вікна (максимум)', slider: 'Повзунок',
         answers: ['', 'OK', 'Скасувати', 'Перервати', 'Повторити', 'Ігнорувати', 'Так', 'Ні'],
         enterFailed: 'Не вдалося перейти в повноекранний режим. Спробуйте ще раз у меню гри.',
         exitFailed: 'Щоб вийти з повноекранного режиму, натисніть Esc.',
