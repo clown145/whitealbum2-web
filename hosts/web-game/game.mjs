@@ -263,7 +263,7 @@ launcher.addEventListener('submit', async event => {
         } catch (error) {
             console.warn('WA2 resource prediction unavailable', error);
         }
-        widgets = createBrowserWidgets(byId('wa2-widgets'), send => browserWindowMenu(stage, send, windowNotice));
+        widgets = createBrowserWidgets(byId('wa2-widgets'), (send, changed) => browserWindowMenu(stage, send, windowNotice, changed));
         liveWidgets = widgets;
         progress.hidden = true;
         byId('launch-screen').hidden = true;

@@ -33,7 +33,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
   let sink, reply, activeMessage, mainWindow, help, closeRequested = false;
   const windowMenu = createWindowMenu?.(id => {
     if (mainWindow) message(mainWindow, wmCommand, id);
-  });
+  }, refreshDisplayItems);
   function requestClose() {
     if (mainWindow && sink) message(mainWindow, wmClose);
     else closeRequested = true;
@@ -254,22 +254,37 @@ export function createBrowserWidgets(mount, createWindowMenu) {
     try { update(token, model); } catch (error) { destroy(token); throw error; }
   }
 
+  function paintMenuItem(node, item, display) {
+    const checked = display?.checked ?? Boolean(item.state & 8);
+    node.textContent = (checked ? '✓ ' : '') + label(item.text);
+    if (node.tagName === 'BUTTON') {
+      node.disabled = display?.disabled ?? Boolean(item.state & 3);
+      if (display) node.setAttribute('aria-pressed', String(checked));
+    }
+  }
+  function refreshDisplayItems() {
+    for (const {displayItems} of menus.values()) {
+      for (const [node,item] of displayItems) paintMenuItem(node,item,windowMenu.itemState(item));
+    }
+  }
   function menu(owner, items) {
-    windowMenu?.observe(items);
-    menus.get(owner)?.remove();
+    menus.get(owner)?.nav.remove();
     menus.delete(owner);
     if (!items.length) return;
+    windowMenu?.observe(items);
     const nav = element('nav');
+    const displayItems = [];
     nav.className = 'wa2-game-menu';
     nav.setAttribute('aria-label', '游戏菜单');
     function add(parent, entries) {
       for (const item of entries) {
         if (item.type & 0x800) { parent.append(element('hr')); continue; }
-        const text = (item.state & 8 ? '✓ ' : '') + label(item.text);
-        const disabled = !!(item.state & 3);
+        const display = windowMenu?.itemState(item);
+        const disabled = display?.disabled ?? Boolean(item.state & 3);
+        let node;
         if (!disabled && item.children.length) {
           const group = element('details'), title = element('summary'), contents = element('div');
-          title.textContent = text;
+          node = title;
           contents.className = 'wa2-submenu';
           title.addEventListener('click', () => {
             if (!group.open) for (const sibling of parent.children) {
@@ -281,9 +296,8 @@ export function createBrowserWidgets(mount, createWindowMenu) {
           parent.append(group);
         } else {
           const button = element('button');
+          node = button;
           button.type = 'button';
-          button.disabled = disabled || windowMenu?.enabled(item.id) === false;
-          button.textContent = text;
           button.onclick = () => {
             for (const group of nav.querySelectorAll('details[open]')) group.open = false;
             nav.dispatchEvent(new Event('wa2-menu-command', { bubbles: true }));
@@ -291,10 +305,12 @@ export function createBrowserWidgets(mount, createWindowMenu) {
           };
           parent.append(button);
         }
+        paintMenuItem(node,item,display);
+        if (display) displayItems.push([node,item]);
       }
     }
     add(nav, items);
-    menus.set(owner, nav);
+    menus.set(owner, {nav,displayItems});
     (mount.querySelector('#game-menus') ?? mount).prepend(nav);
   }
   function messageBox(flags, model) {
@@ -351,7 +367,7 @@ export function createBrowserWidgets(mount, createWindowMenu) {
     mainWindow = undefined;
     closeRequested = false;
     for (const token of [...dialogs.keys()]) destroy(token);
-    for (const nav of menus.values()) nav.remove();
+    for (const {nav} of menus.values()) nav.remove();
     menus.clear();
   }
   return {

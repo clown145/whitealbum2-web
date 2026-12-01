@@ -139,8 +139,6 @@ button:disabled { cursor: default; }
 .wa2-window-prompt { position: absolute; z-index: 4; top: calc(var(--safe-top) + 3.25rem); left: var(--safe-left); right: var(--safe-right); display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem; align-items: center; width: fit-content; max-width: calc(var(--playable-width) - 1rem); margin-inline: auto; padding: .2rem .4rem; border-radius: .45rem; background: #192332f5; color: #edf2fa; pointer-events: auto; }
 .wa2-window-prompt :is(a,button) { display: inline-flex; align-items: center; min-height: 44px; border: 0; padding: .3rem .65rem; font: inherit; color: inherit; background: transparent; }
 .wa2-window-prompt a { text-underline-offset: .2em; }
-.wa2-fullscreen-choice { display: flex; grid-column: 1 / -1; align-items: center; gap: .3rem; }
-.wa2-fullscreen-choice button { flex: 1; }
 @media (hover: none), (pointer: coarse) {
   #touch-menu-hint { display: block; }
   #menu-dock { display: block; inset: var(--safe-top) var(--safe-right) auto var(--safe-left); padding: 0; }

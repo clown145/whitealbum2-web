@@ -76,118 +76,199 @@ try {
     [3,7,0,0,0,8,8,''], [0,7,0x114,0x80008,108,0,0,''],
     [0,7,0x111,1,101,0,0,''], [0,7,0x10,0,0,0,0,''], [0,9,0x111,42,0,0,0,''],
   ]);
-  const fixtureUrl = 'http://localhost/window-menu-test';
-  await page.route(fixtureUrl, route => route.fulfill({contentType:'text/html',
-    body:'<meta name="viewport" content="width=device-width"><section id="stage"><canvas id="canvas" tabindex="0"></canvas><div id="widgets"></div><button id="options-full">OPTIONS Full</button><button id="options-window">OPTIONS Window</button></section>'}));
-  await page.goto(fixtureUrl);
-  await page.evaluate(async ([widgets, menu]) => {
-    const load = source => import('data:text/javascript;charset=utf-8,' + encodeURIComponent(source));
-    const {createBrowserWidgets} = await load(widgets);
-    const {browserWindowMenu} = await load(menu);
-    const stage = document.querySelector('#stage');
-    const state = window.winTest = {events:[], notices:[], leaked:0};
-    const ui = createBrowserWidgets(document.querySelector('#widgets'), send =>
-      browserWindowMenu(stage, send, note => state.notices.push(note)));
-    ui.connect((kind, owner, message, id) => {
+  const origin = 'http://localhost/window-menu-test';
+  // Install on navigation. Playwright's evaluate() can grant transient activation.
+  function setUpWindowMenu(createBrowserWidgets, browserWindowMenu) {
+    const stage = document.querySelector('#stage'), canvas = stage.querySelector('canvas');
+    const variant = new URL(location.href).searchParams.get('variant');
+    const state = window.winTest = {events:[], notices:[], requests:0, taps:0, leaked:0};
+    const enter = stage.requestFullscreen || stage.webkitRequestFullscreen;
+    if (enter) {
+      stage.requestFullscreen = function() {
+        ++state.requests;
+        if (variant === 'denied') return Promise.reject(new DOMException('Fixture denial', 'NotAllowedError'));
+        return enter.call(this);
+      };
+    }
+    if (variant === 'unsupported') Object.defineProperty(document, 'fullscreenEnabled', {value:false});
+    const ui = createBrowserWidgets(document.querySelector('#widgets'), (send,changed) =>
+      browserWindowMenu(stage,send,note => state.notices.push(note),changed));
+    const leaf = (id,text,flags=0) => ({id,text,type:0,state:flags,children:[]});
+    const group = (text,flags,children) => ({id:0xffffffff,text,type:0,state:flags,children});
+    // RT_MENU 104 uses an anonymous window-mode popup. The guest grays the
+    // active mode separately from the last checked size, including in fullscreen.
+    state.paint = (guestFull, guestSize) => ui.menu(7,[
+      group('画面设置(&V)',0,[
+        leaf(40002,'全屏模式(&F)',guestFull ? 1 : 0),
+        group('窗口模式(&W)',guestFull === false ? 3 : 0,
+          [[40004,'1280 × 720'],[40059,'1024 × 576'],[40061,'800 × 450']].map(([id,text]) =>
+            leaf(id,text,id === guestSize ? 8 : 0))),
+        leaf(9900,'不可用的游戏选项',guestFull === null ? 0 : 3),
+      ]),
+      group('环境设置(&E)',0,[leaf(9901,'环境选项')]),
+      group('系统(&S)',0,[leaf(40068,'Return to title'),leaf(40001,'Exit')]),
+      group('帮助(&H)',0,[leaf(9902,'帮助选项')]),
+    ]);
+    ui.connect((kind,owner,message,id) => {
       state.events.push([owner,message,id]);
       if (message === 0x111) ui.nativeCommand(owner,id);
     });
     ui.parent(7);
-    ui.menu(7, [[40002,'Fullscreen'],[40061,'Window 800'],[40068,'Return to title'],[40001,'Exit']]
-      .map(([id,text]) => ({id,text,state:0,type:0,children:[]})));
+    state.paint(null,0);
+    if (variant !== 'observed-start') {
+      ui.presentationMode(false);
+      ui.presentationMode(false);
+    }
+    // Main publishes a flag-free template before it restores the checked
+    // window size from its settings. The first model cannot identify a size.
+    setTimeout(() => {
+      state.paint(true,variant === 'default-size' ? 40004 : 40059);
+      if (variant === 'observed-start') {
+        // Production trace: RT_MENU marks 40002 disabled and 40059 checked,
+        // then the first D3D presentation reports a windowed device.
+        ui.presentationMode(true);
+        ui.presentationMode(true);
+      }
+      state.ready = true;
+    },0);
     state.ui = ui;
-    // Replay the WM_COMMAND emitted by the in-game OPTIONS page on its game
-    // thread. Unlike an HTML menu selection, this arrives after the touch handler.
-    for(const [button,id] of [['options-full',40002],['options-window',40061]]) {
+    canvas.onpointerup = () => ++state.taps;
+    canvas.addEventListener('keydown', event => {
+      if (event.key === 'Enter') ++state.leaked;
+    });
+    for (const [button,id] of [['options-full',40002],['options-window',40061]]) {
       document.getElementById(button).onclick = () => setTimeout(() => {
         ui.nativeCommand(7,id);
         ui.presentationMode(id !== 40002);
+        state.lastOption = id;
       },0);
     }
-    document.querySelector('#canvas').addEventListener('keydown', event => {
-      if (event.key === 'Enter') ++state.leaked;
-    });
-  }, [source, menuSource]);
-  const inMode = async full => {
-    try {
-      await page.waitForFunction(full =>
-        ((document.fullscreenElement || document.webkitFullscreenElement) === document.querySelector('#stage')) === full, full, {timeout:5000});
-    } catch (error) {
-      const state = await page.evaluate(() => ({enabled:document.fullscreenEnabled ?? document.webkitFullscreenEnabled,
-        element:(document.fullscreenElement || document.webkitFullscreenElement)?.id,
-        events:window.winTest?.events ?? window.restored?.events, notices:window.winTest?.notices}));
-      throw new Error('Fullscreen did not reach ' + full + ' ' + JSON.stringify(state), {cause:error});
-    }
+  }
+  const moduleUrl = contents => 'data:text/javascript;base64,' + Buffer.from(contents).toString('base64');
+  await page.route(origin + '**', route => route.fulfill({contentType:'text/html; charset=utf-8',body:[
+    '<meta name="viewport" content="width=device-width"><section id="stage">',
+    '<canvas tabindex="0"></canvas><div id="widgets"><div id="menu-panel"><div id="game-menus"></div></div></div>',
+    '<button id="options-full">OPTIONS Full</button><button id="options-window">OPTIONS Window</button></section>',
+    '<script type="module">import {createBrowserWidgets} from "' + moduleUrl(source) + '";',
+    'import {browserWindowMenu} from "' + moduleUrl(menuSource) + '";',
+    '(' + setUpWindowMenu.toString() + ')(createBrowserWidgets,browserWindowMenu);</script>',
+  ].join('\n')}));
+  const openFixture = async variant => {
+    await page.goto(origin + '?variant=' + variant);
+    await page.waitForFunction(() => window.winTest?.ready);
   };
-  const count = length => page.waitForFunction(length => window.winTest.events.length === length, length);
-  const supported = await page.evaluate(() => !!(document.fullscreenEnabled ?? document.webkitFullscreenEnabled));
-  if (!supported) {
-    assert.equal(await page.getByRole('button', {name:'Fullscreen',exact:true}).isDisabled(),true);
-    await page.locator('#options-full').tap();
-    await count(1); await inMode(false);
-    const fallback = await page.evaluate(() => {
-      const {events,notices,ui} = window.winTest;
-      ui.dispose(); return {events,notices};
-    });
-    assert.deepEqual(fallback.events,[[7,0x111,40004]]);
-    assert.ok(fallback.notices.some(text => text.includes('不支持全屏')));
-    console.log('Browser reports element fullscreen unavailable. Verified OPTIONS restores the window and explains availability.');
-  } else {
-    await page.getByRole('button', {name:'Fullscreen',exact:true}).tap();
-    await inMode(true); await count(1);
-    await page.getByRole('button', {name:'Window 800'}).tap(); await inMode(false); await count(2);
-    await page.locator('#canvas').focus();
-    await page.keyboard.press('Alt+Enter'); await inMode(true); await count(3);
-    await page.keyboard.press('Alt+Enter'); await inMode(false); await count(4);
-    await page.getByRole('button', {name:'Fullscreen',exact:true}).click(); await inMode(true); await count(5);
-    // A browser-initiated transition traverses the same fullscreenchange path as Esc.
-    await page.evaluate(() => (document.exitFullscreen || document.webkitExitFullscreen).call(document)); await inMode(false); await count(6);
-    assert.equal(await page.locator('#stage').evaluate(stage =>
-      stage.style.getPropertyValue('--wa2-window-width')),'800px');
-    await page.locator('#options-full').tap(); await inMode(true);
-    await page.locator('#options-window').tap(); await inMode(false);
-    await count(6); // The game already owns these two commands.
-    await page.getByRole('button', {name:'Return to title'}).click();
-    await page.getByRole('button', {name:'Exit'}).click();
-    assert.equal(await page.evaluate(() => window.winTest.ui.offerLeafHomepage()),true);
-    const official = page.getByRole('link', {name:'打开 Leaf 官方网站'});
+  async function inMode(full) {
+    await page.waitForFunction(expected =>
+      ((document.fullscreenElement || document.webkitFullscreenElement) === document.querySelector('#stage')) === expected,
+    full,{timeout:5000});
+  }
+  const commands = async ids => {
+    await page.waitForFunction(n => window.winTest.events.length >= n, ids.length,{timeout:4000});
+    assert.deepEqual(await page.evaluate(() => window.winTest.events), ids.map(id=>[7,0x111,id]));
+  };
+  const expand = async summary => {
+    assert.equal(await summary.count(),1,'Expected an expandable submenu');
+    assert(await summary.isVisible(),'Expected available submenu: ' + await summary.textContent());
+    if (!await summary.evaluate(el=>el.parentElement.open)) await summary.tap();
+  };
+  const display = page.locator('nav summary').filter({hasText:'画面设置'});
+  const windowMode = page.locator('nav summary').filter({hasText:'窗口模式'});
+  const fullButton = page.getByRole('button',{name:/全屏模式/});
+  const sizeButtons = new Map([ [40004,/1280 × 720/], [40059,/1024 × 576/], [40061,/800 × 450/] ]
+    .map(([id,name])=>[id,page.getByRole('button',{name})]));
+  async function checked(item,expected) {
+    assert(await item.isVisible());
+    assert.equal((await item.textContent()).trimStart().startsWith('✓'),expected,await item.textContent());
+  }
+  async function appearance(full,size,supportsFull=true) {
+    await inMode(full);
+    await expand(display);
+    await checked(fullButton,full);
+    assert.equal(await fullButton.isEnabled(),supportsFull && !full);
+    await checked(windowMode,!full);
+    await expand(windowMode);
+    for (const [id,button] of sizeButtons) {
+      await checked(button,!full && id===size);
+      if (id !== size) assert(await button.isEnabled());
+    }
+    assert(await page.getByRole('button',{name:'不可用的游戏选项'}).isDisabled());
+  }
+  const repaint = (guestFull,oldSize) => page.evaluate(([full,size]) => window.winTest.paint(full,size),[guestFull,oldSize]);
+  async function coldStart(variant,expectedSize,supportsFull) {
+    await openFixture(variant);
+    supportsFull ??= await page.evaluate(() => !!(document.fullscreenEnabled ?? document.webkitFullscreenEnabled));
+    await commands([expectedSize]);
+    assert.equal(await page.locator('.wa2-fullscreen-choice,.wa2-window-prompt').count(),0);
+    const canvas = page.locator('canvas');
+    await canvas.tap(); await canvas.tap(); await canvas.focus(); await page.keyboard.press('Space');
+    await appearance(false,expectedSize,supportsFull);
+    assert.deepEqual(await page.locator('#stage').evaluate(stage =>
+      ['width','height'].map(axis=>stage.style.getPropertyValue('--wa2-window-'+axis))),['','']);
+    assert.deepEqual(await page.evaluate(() => [window.winTest.requests,window.winTest.taps]),[0,2]);
+    await commands([expectedSize]);
+    return supportsFull;
+  }
+  const supported = await coldStart('default-size',40004);
+  await coldStart('observed-start',40059,supported);
+  await coldStart('saved',40059,supported);
+  if (supported) {
+    const expected = [40059];
+    const sent = id => { expected.push(id); return commands(expected); };
+    await fullButton.tap(); await inMode(true); await sent(40002);
+    await appearance(true,40059);
+    await repaint(false,40059); await appearance(true,40059);
+    await sizeButtons.get(40061).tap(); await inMode(false); await sent(40061);
+    await repaint(true,40059); await appearance(false,40061);
+    assert.equal(await page.locator('#stage').evaluate(el=>el.style.getPropertyValue('--wa2-window-width')),'800px');
+    await sizeButtons.get(40004).tap(); await sent(40004); await appearance(false,40004);
+    await page.locator('canvas').focus(); await page.keyboard.press('Alt+Enter');
+    await inMode(true); await sent(40002); await appearance(true,40004);
+    // A browser exit uses the same fullscreenchange path as a browser-handled Escape.
+    await page.evaluate(() => (document.exitFullscreen || document.webkitExitFullscreen).call(document));
+    await inMode(false); await sent(40004); await appearance(false,40004);
+    await sizeButtons.get(40059).tap(); await sent(40059); await appearance(false,40059);
+    await page.locator('canvas').focus(); await page.keyboard.press('Alt+Enter');
+    await inMode(true); await sent(40002);
+    await page.keyboard.press('Alt+Enter'); await inMode(false); await sent(40059);
+    await page.locator('#options-full').tap(); await inMode(true); await appearance(true,40059);
+    await page.locator('#options-window').tap(); await inMode(false); await appearance(false,40061);
+    await commands(expected); // The in-game OPTIONS handler already issued both commands.
+    const system = page.locator('nav summary').filter({hasText:'系统'});
+    await expand(system); await page.getByRole('button',{name:'Return to title'}).click(); await sent(40068);
+    await expand(system); await page.getByRole('button',{name:'Exit'}).click(); await sent(40001);
+    assert(await page.evaluate(()=>window.winTest.ui.offerLeafHomepage()));
+    const official = page.getByRole('link',{name:'打开 Leaf 官方网站'});
     assert.equal(await official.getAttribute('href'),'https://leaf.aquaplus.jp/');
     assert.equal(await official.getAttribute('target'),'_blank');
     assert.match(await official.getAttribute('rel'),/noopener/);
-    await page.getByRole('button',{name:'关闭'}).click();
-    assert.equal(await official.count(),0);
-    const checked = await page.evaluate(() => {
-      const {ui,events,leaked,notices} = window.winTest;
-      ui.requestClose(); ui.dispose();
-      return {events,leaked,notices};
+    await page.getByRole('button',{name:'关闭'}).click(); assert.equal(await official.count(),0);
+    const ended = await page.evaluate(() => {
+      const {ui,events,leaked,notices}=window.winTest;
+      ui.requestClose(); ui.dispose(); return {events,leaked,notices};
     });
-    assert.deepEqual(checked, {events:[
-      ...[40002,40061,40002,40061,40002,40061,40068,40001].map(id => [7,0x111,id]),[7,0x10,0],
-    ],leaked:0,notices:[]});
-    // Execute on page load so automation's evaluate() cannot grant activation.
-    const restoredUrl = 'http://localhost/restored-display';
-    await page.route(restoredUrl, route => route.fulfill({contentType:'text/html',body:`
-      <meta name="viewport" content="width=device-width">
-      <section id="stage"><canvas></canvas><div id="widgets"><div id="menu-panel" hidden></div></div></section>
-      <script type="module">
-        import {createBrowserWidgets} from 'data:text/javascript;base64,${Buffer.from(source).toString('base64')}';
-        import {browserWindowMenu} from 'data:text/javascript;base64,${Buffer.from(menuSource).toString('base64')}';
-        const events = [], stage = document.querySelector('#stage');
-        const ui = createBrowserWidgets(document.querySelector('#widgets'), send => browserWindowMenu(stage,send,console.error));
-        ui.connect((...message) => events.push(message)); ui.parent(7);
-        ui.presentationMode(false);
-        window.restored = {events,touches:0};
-        stage.querySelector('canvas').onpointerup = () => ++window.restored.touches;
-      </script>`}));
-    await page.goto(restoredUrl);
-    await page.waitForFunction(() => !!window.restored);
-    assert.equal(await page.locator('#menu-panel button').count(),2);
-    assert.equal(await page.getByRole('button',{name:'进入全屏'}).isVisible(),false);
-    await inMode(false); await page.locator('canvas').tap(); await inMode(true);
-    assert.equal(await page.locator('#menu-panel button').count(),0);
-    assert.deepEqual(await page.evaluate(() => window.restored),{events:[],touches:1});
-    console.log('Passed browser widget, touch menu and asynchronous OPTIONS fullscreen, Alt+Enter, window restoration and original menu message checks');
+    assert.deepEqual(ended,{events:[...expected.map(id=>[7,0x111,id]),[7,0x10,0]],leaked:0,notices:[]});
+
+    // Inject a rejected request into the real document. Its fullscreen element
+    // remains the authority, including after another stale guest menu snapshot.
+    await coldStart('denied',40059,true);
+    await fullButton.tap();
+    await page.waitForFunction(()=>window.winTest.notices.length>0);
+    await repaint(true,40059); await appearance(false,40059); await commands([40059]);
+    await page.locator('#options-full').tap();
+    await page.waitForFunction(()=>window.winTest.lastOption===40002);
+    await commands([40059,40059]); await appearance(false,40059);
+    assert.equal(await page.evaluate(()=>window.winTest.requests),2);
+    assert.equal(await page.locator('.wa2-fullscreen-choice,.wa2-window-prompt').count(),0);
   }
+  await coldStart('unsupported',40059,false);
+  await page.locator('#options-full').tap();
+  await page.waitForFunction(()=>window.winTest.lastOption===40002);
+  await commands([40059,40059]); await appearance(false,40059,false);
+  assert.equal(await page.evaluate(()=>window.winTest.requests),0);
+  assert(await page.evaluate(()=>window.winTest.notices.some(note=>note.includes('不支持全屏'))));
+  console.log('Passed cold window startup, ordinary game input, visible RT_MENU state, stale snapshots and unavailable fullscreen.' +
+    (supported ? ' Real fullscreen entry, browser exit, Alt+Enter, OPTIONS, all three window sizes and request denial passed.' :
+      ' This browser reported element fullscreen unavailable.'));
 } finally {
   await browser.close();
 }
