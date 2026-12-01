@@ -13,6 +13,7 @@ const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.
 const assets = new Map(Object.entries({
     '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
     '/launcher-text.mjs': 'hosts/web-game/launcher-text.mjs', '/save-manager.mjs': 'hosts/web-game/save-manager.mjs',
+    '/language-picker.mjs': 'hosts/web-game/language-picker.mjs',
     '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
     ...Object.fromEntries(['window-menu', 'widget-labels', 'game-language', 'game-viewport', 'startup-bundles', 'bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
         'story-prefetch', 'story-prediction', 'save-transfer', 'save-zip', 'save-lock'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
@@ -69,6 +70,67 @@ await new Promise(ok => server.listen(0, '127.0.0.1', ok));
 const url = 'http://127.0.0.1:' + server.address().port;
 let browser, profileRoot, tlsRoot, secureServer;
 const persistentContexts=[];
+
+const languageValue = page => page.locator('#language').evaluate(button => button.value);
+const languageOption = (page, tag) => page.locator('#language-list [role="option"][data-value="' + tag + '"]');
+
+async function checkPickerBounds(page) {
+    const bounds = await page.locator('#language-list').evaluate(list => {
+        const {x,y,right,bottom} = list.getBoundingClientRect();
+        const width = document.documentElement.clientWidth, height = innerHeight;
+        const row = list.querySelector('[data-active]');
+        const box = row.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        const button = document.querySelector('#language').getBoundingClientRect();
+        const side = list.closest('.language-picker').dataset.side;
+        return {x,y,right,bottom,width,height,rowHeight:box.height,hit:row.contains(hit),side,
+            separated:side === 'above' ? bottom <= button.top + 1 : side === 'below' && y >= button.bottom - 1};
+    });
+    assert(bounds.x >= -1 && bounds.y >= -1 && bounds.right <= bounds.width + 1 &&
+        bounds.bottom <= bounds.height + 1 && bounds.rowHeight >= 44 && bounds.separated && bounds.hit, JSON.stringify(bounds));
+}
+
+async function checkLanguageKeyboard(page) {
+    const trigger = page.getByRole('combobox', {name:/游戏语言/}), list = page.getByRole('listbox');
+    const active = async (pending, committed) => {
+        await list.waitFor();
+        assert.equal(await trigger.getAttribute('aria-expanded'),'true');
+        const cursor = list.locator('[data-active]');
+        assert.equal(await cursor.getAttribute('data-value'), pending);
+        assert.equal(await trigger.getAttribute('aria-activedescendant'), await cursor.getAttribute('id'));
+        assert.equal(await list.locator('[aria-selected="true"]').getAttribute('data-value'), committed);
+        assert.equal(await languageValue(page), committed);
+        assert(await trigger.evaluate(el => el === document.activeElement));
+    };
+    for (const cancel of ['Escape','Tab','outside']) {
+        await trigger.press('ArrowDown');
+        await active('zh-CN','zh-CN');
+        await trigger.press('End');
+        await active('ja-JP','zh-CN');
+        if (cancel === 'outside') await page.locator('#game-title').click();
+        else await trigger.press(cancel);
+        await list.waitFor({state:'hidden'});
+        assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+        assert.equal(await trigger.getAttribute('aria-activedescendant'),null);
+        assert.equal(await languageValue(page),'zh-CN');
+        assert.equal(await page.locator('#language-value').textContent(),'简体中文');
+        assert.equal(await page.evaluate(() => localStorage.getItem('wa2-language')),null);
+        if (cancel === 'Tab') assert(!await trigger.evaluate(el => el === document.activeElement));
+    }
+    await trigger.press('Space');
+    await active('zh-CN','zh-CN');
+    await trigger.press('End');
+    await trigger.press('Home');
+    await active('zh-CN','zh-CN');
+    await trigger.press('ArrowDown');
+    await active('ja-JP','zh-CN');
+    await trigger.press('Enter');
+    await list.waitFor({state:'hidden'});
+    assert.equal(await page.locator('#language-value').textContent(),'日本語');
+    assert.equal(await languageValue(page),'ja-JP');
+    assert.equal(await page.evaluate(() => localStorage.getItem('wa2-language')),'ja-JP');
+}
+
 try {
     if (process.env.WEBKIT === '1') profileRoot = await mkdtemp(resolve(tmpdir(),'wa2-webkit-layout-'));
     else browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
@@ -97,7 +159,7 @@ try {
     });
     const override = '/local/manifest.json?signature=private-copied-only';
     await page.goto(url + '/?manifest=' + encodeURIComponent(override));
-    assert.equal(await page.locator('#launcher input').count(), 0);
+    assert.equal(await page.locator('#launcher input, #launcher select').count(), 0);
     const start = page.locator('#start-game'), language = page.locator('#language');
     await page.getByRole('button', {name:'重新检查资源'}).waitFor();
     assert.deepEqual(manifestRequests,[override]);
@@ -108,8 +170,13 @@ try {
     await page.getByRole('button', {name:'开始游戏'}).waitFor();
     assert.deepEqual(manifestRequests,[override,override]);
     assert(!await page.evaluate(() => !!window.fixture));
-    const languageChoices = () => language.locator('option').evaluateAll(options => options.map(option => option.value));
-    assert.deepEqual(await languageChoices(), ['zh-CN','ja-JP']);
+    assert.equal(await language.getAttribute('role'),'combobox');
+    assert.equal(await language.getAttribute('aria-controls'),'language-list');
+    assert.equal(await language.getAttribute('aria-expanded'),'false');
+    assert.equal(await language.getAttribute('type'),'button');
+    const choices = page.locator('#language-list [role="option"]');
+    assert.deepEqual(await choices.evaluateAll(options => options.map(o => [o.dataset.value,o.lang])),
+        [['zh-CN','zh-CN'],['ja-JP','ja-JP']]);
     const logo = page.locator('#game-title.has-art img');
     await logo.waitFor();
     const background = page.locator('.title-scene.has-art #scene-art');
@@ -131,11 +198,29 @@ try {
     await page.emulateMedia({colorScheme:'light', reducedMotion:'no-preference'});
     const light = await palette();
     assert(await snowMoves());
+    await page.locator('#language-label').click();
+    const list = page.getByRole('listbox');
+    await list.waitFor();
+    const pickerColors = () => list.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+    const pickerLight = await pickerColors();
     await page.emulateMedia({colorScheme:'dark', reducedMotion:'reduce'});
     const dark = await palette();
     assert.notEqual(light[0], dark[0]);
     assert.notEqual(light[1], dark[1]);
     assert(!await snowMoves());
+    const pickerDark = await pickerColors();
+    assert.notEqual(pickerLight[0], pickerDark[0]);
+    assert.notEqual(pickerLight[1], pickerDark[1]);
+    assert(await list.evaluate(el => [el,document.querySelector('#language'),document.querySelector('.language-chevron'),...el.children].every(node => {
+        const style = getComputedStyle(node);
+        const durations = value => value.split(',').map(s => parseFloat(s) * (s.trim().endsWith('ms') ? 1 : 1000));
+        const animation = style.animationName !== 'none' && durations(style.animationDuration).some(ms => ms > 1);
+        const transition = /(^|,\s*)(all|transform)(,|$)/.test(style.transitionProperty) &&
+            durations(style.transitionDuration).some(ms => ms > 1);
+        return !animation && !transition;
+    })));
+    await page.locator('#language-label').click();
+    assert(!await page.locator('#language-list').isVisible());
     await page.emulateMedia({colorScheme:'light', reducedMotion:'no-preference'});
     assert.deepEqual(await palette(), light);
     const manage = page.locator('#manage-saves'), saveDialog = page.locator('#save-manager');
@@ -175,9 +260,9 @@ try {
     await page.keyboard.press('Escape');
     await saveDialog.waitFor({state:'hidden'});
     assert(await manage.evaluate(el => el === document.activeElement));
-    await language.selectOption('ja-JP');
+    await checkLanguageKeyboard(page);
     assert.equal(await page.locator('html').getAttribute('lang'), 'ja-JP');
-    assert.equal(await page.locator('label[for="language"] [data-text="language"]').textContent(), 'ゲームの言語');
+    assert.equal(await page.locator('#language-label').textContent(), 'ゲームの言語');
     assert.equal(await page.locator('#menu-toggle').textContent(), 'ゲームメニュー');
     assert.equal(await page.locator('#canvas').getAttribute('aria-label'), 'ゲーム画面');
     const peer = await page.context().newPage();
@@ -258,7 +343,7 @@ try {
     await page.locator('#open-settings').click();
     await Promise.all([page.waitForNavigation(),page.getByRole('button',{name:'はい',exact:true}).click()]);
     await page.getByRole('button', {name:'ゲームを始める'}).waitFor();
-    assert.equal(await page.locator('#language').inputValue(),'ja-JP');
+    assert.equal(await languageValue(page),'ja-JP');
     assert.equal(await page.locator('html').getAttribute('lang'),'ja-JP');
     assert(await peerTransfer());
     await peer.evaluate(() => window.releaseTransfer());
@@ -276,24 +361,49 @@ try {
     const japanese = await pageFor({locale:'ja-JP', viewport:{width:960,height:640}});
     await japanese.goto(url);
     await japanese.getByRole('button', {name:'ゲームを始める'}).waitFor();
-    assert.equal(await japanese.locator('#language').inputValue(),'ja-JP');
+    assert.equal(await languageValue(japanese),'ja-JP');
     assert.equal(await japanese.evaluate(() => localStorage.getItem('wa2-language')),null);
+    await japanese.locator('#language').click();
+    await languageOption(japanese,'ja-JP').click();
+    assert.equal(await japanese.evaluate(() => localStorage.getItem('wa2-language')),'ja-JP');
+    await japanese.locator('#manage-saves').click();
+    await japanese.waitForFunction(() => !document.querySelector('#close-saves').disabled);
+    assert.equal(await japanese.evaluate(async () => {
+        const dialog = document.getElementById('save-manager');
+        const closed = new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
+        dialog.close();
+        document.getElementById('language').focus();
+        await closed;
+        return document.activeElement.id;
+    }), 'language');
     await japanese.context().close();
 
     const touch = await pageFor({ locale:'ja-JP', viewport:{width:390,height:844}, deviceScaleFactor:2, hasTouch:true, isMobile:true });
     await touch.goto(url);
     await touch.getByRole('button', {name:'ゲームを始める'}).waitFor();
     assert.equal(await touch.evaluate(() => localStorage.getItem('wa2-language')),null);
-    assert.equal(await touch.locator('#language').inputValue(),'ja-JP');
+    assert.equal(await languageValue(touch),'ja-JP');
     assert.equal(await touch.locator('html').getAttribute('lang'),'ja-JP');
-    assert.equal(await touch.locator('#language option[value="en-US"]').count(),0);
+    assert.equal(await languageOption(touch,'en-US').count(),0);
     assert(await touch.locator('#touch-menu-hint').isVisible());
+    await touch.setViewportSize({width:320,height:568});
+    await touch.locator('#language').tap();
+    await touch.getByRole('listbox').waitFor();
+    await checkPickerBounds(touch);
+    await languageOption(touch,'zh-CN').tap();
+    assert.equal(await touch.locator('html').getAttribute('lang'),'zh-CN');
+    assert(!await touch.locator('#language-list').isVisible());
+    await touch.locator('#language').tap();
+    await languageOption(touch,'ja-JP').tap();
+    assert.equal(await touch.evaluate(() => localStorage.getItem('wa2-language')),'ja-JP');
+    await touch.setViewportSize({width:390,height:844});
     await touch.locator('#manage-saves').tap();
     await touch.locator('#save-manager').waitFor({state:'visible'});
     await touch.locator('#close-saves').tap();
     await touch.locator('#save-manager').waitFor({state:'hidden'});
     await touch.locator('#start-game').tap();
     await touch.waitForFunction(() => !!window.fixture);
+    assert.deepEqual(await touch.evaluate(() => window.fixture.arguments), ['--language', 'ja-JP']);
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
     assert(!await touch.locator('#touch-menu-hint').isVisible());
     const panel = touch.locator('#menu-panel'), title = panel.locator('nav > details > summary');
@@ -358,8 +468,8 @@ try {
     await production.goto(deployedOrigin + '/?manifest=https%3A%2F%2Fexample.invalid%2Fprivate.json&keep=1#anchor');
     await production.waitForURL(deployedOrigin + '/?keep=1#anchor');
     await production.getByRole('button', {name:'开始游戏'}).waitFor();
-    assert.equal(await production.locator('#language').inputValue(),'zh-CN');
-    assert.equal(await production.locator('#language option[value="uk-UA"]').count(),0);
+    assert.equal(await languageValue(production),'zh-CN');
+    assert.equal(await languageOption(production,'uk-UA').count(),0);
     await production.getByRole('button', {name:'开始游戏'}).click();
     await production.waitForFunction(() => !!window.fixture || (!document.querySelector('#settings').disabled && document.querySelector('#launch-notice').textContent));
     assert(await production.evaluate(() => !!window.fixture), await production.locator('#launch-notice').textContent());
@@ -374,8 +484,20 @@ try {
     await production.reload();
     await production.getByRole('button', {name:'Почати гру'}).waitFor();
     assert.equal(await production.locator('html').getAttribute('lang'),'uk-UA');
-    assert.equal(await production.locator('#language').inputValue(),'uk-UA');
-    await production.locator('#language').selectOption('en-US');
+    assert.equal(await languageValue(production),'uk-UA');
+    await production.setViewportSize({width:320,height:568});
+    await production.locator('#language').click();
+    await production.getByRole('listbox').waitFor();
+    assert.equal(await production.getByRole('option').count(),4);
+    await checkPickerBounds(production);
+    await production.locator('#language').press('Home');
+    await checkPickerBounds(production);
+    await production.locator('#language').press('End');
+    await checkPickerBounds(production);
+    await production.locator('#language').press('e');
+    assert.equal(await production.locator('#language-list [data-active]').getAttribute('data-value'),'en-US');
+    assert.equal(await languageValue(production),'uk-UA');
+    await production.locator('#language').press('Space');
     assert.equal(await production.locator('html').getAttribute('lang'),'en-US');
     assert.equal(await production.locator('#start-label').textContent(),'Start game');
     assert.equal(await production.locator('#menu-toggle').textContent(),'Game menu');

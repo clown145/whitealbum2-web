@@ -31,10 +31,18 @@
               <p class="edition-name" data-text="edition">本篇</p>
               <p class="save-note" data-text="saved">进度保存在此浏览器</p>
             </div>
-            <label class="language-control" for="language">
-              <span data-text="language">游戏语言</span>
-              <span class="select-wrap"><select id="language" disabled></select></span>
-            </label>
+            <div class="language-control">
+              <label id="language-label" for="language" data-text="language">游戏语言</label>
+              <div class="language-picker">
+                <button type="button" id="language" role="combobox" aria-labelledby="language-label"
+                        aria-controls="language-list" aria-haspopup="listbox" aria-expanded="false" disabled>
+                  <span class="language-globe" aria-hidden="true"></span>
+                  <span id="language-value">…</span>
+                  <span class="language-chevron" aria-hidden="true"></span>
+                </button>
+                <div id="language-list" role="listbox" aria-labelledby="language-label" hidden></div>
+              </div>
+            </div>
             <button type="submit" id="start-game" disabled><span id="start-label">正在加载…</span><span class="play-symbol" aria-hidden="true"></span></button>
             <div class="launcher-feedback">
               <p id="touch-menu-hint" data-text="touch">游玩时轻点屏幕顶边，或从顶边下滑，可打开菜单。</p>

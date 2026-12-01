@@ -3,6 +3,7 @@
 !game.css
 !game.mjs
 !launcher-text.mjs
+!language-picker.mjs
 !save-manager.mjs
 !save-transfer.mjs
 !save-zip.mjs

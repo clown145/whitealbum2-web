@@ -1,6 +1,7 @@
 import { installSaveManager } from './save-manager.mjs';
 import { availableGameLanguages, gameLanguageManifest } from './game-language.mjs';
-import { languageNames, savedLanguage, setPageLanguage } from './launcher-text.mjs';
+import { savedLanguage, setPageLanguage } from './launcher-text.mjs';
+import { installLanguagePicker } from './language-picker.mjs';
 import { normalizeManifest, RemotePakStore } from './remote-pak.mjs';
 import { OpfsRangeCache } from './opfs-cache.mjs';
 import { loadStartupBundles } from './startup-bundles.mjs';
@@ -57,11 +58,11 @@ function setButtonLabel(key) {
 }
 setButtonLabel('loading');
 
-language.addEventListener('change', () => {
-    copy = setPageLanguage(language.value);
+const languagePicker = installLanguagePicker(language, byId('language-list'), byId('language-value'), tag => {
+    copy = setPageLanguage(tag);
     setButtonLabel(buttonLabel);
     if (!needsReload) status('');
-    try { localStorage.setItem('wa2-language', language.value); } catch { /* Optional preference. */ }
+    try { localStorage.setItem('wa2-language', tag); } catch { /* Optional preference. */ }
 });
 
 let closeTimer, menuInput;
@@ -161,6 +162,8 @@ function requireBrowser() {
 async function checkCatalog() {
     if (checkingCatalog) return;
     checkingCatalog = true;
+    languagePicker.close();
+    language.disabled = true;
     startButton.disabled = true;
     setButtonLabel('loading');
     status('');
@@ -175,14 +178,8 @@ async function checkCatalog() {
         const manifest = normalizeManifest(await response.json(), response.url);
         const tags = availableGameLanguages(manifest);
         if (!tags.length) throw new Error(copy.noPacks);
-        language.replaceChildren(...tags.map(tag => {
-            const option = new Option(languageNames[tag], tag);
-            option.lang = tag;
-            return option;
-        }));
-        language.value = savedLanguage(tags);
+        languagePicker.setOptions(tags, savedLanguage(tags));
         copy = setPageLanguage(language.value);
-        language.disabled = false;
         catalog = manifest;
         setButtonLabel('start');
     } catch (error) {
@@ -230,6 +227,7 @@ launcher.addEventListener('submit', async event => {
     if (!catalog) return checkCatalog();
     if (starting) return;
     starting = true;
+    languagePicker.close();
     const tag = language.value;
     byId('settings').disabled = true;
     let audio, widgets, prefetch, store, enteredFactory = false, gameError, sessionEnded = false;

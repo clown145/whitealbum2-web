@@ -84,7 +84,11 @@ export function installSaveManager(getText) {
         root = undefined;
         release?.();
         release = undefined;
-        if (!open.matches(':disabled')) open.focus({preventScroll:true});
+        // The close event can arrive after the player has focused another launcher control.
+        const active = document.activeElement;
+        if (!open.matches(':disabled') && (active === document.body || dialog.contains(active))) {
+            open.focus({preventScroll:true});
+        }
     });
 
     choose.addEventListener('click', () => files.click());
