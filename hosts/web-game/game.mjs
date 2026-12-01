@@ -1,3 +1,4 @@
+import { installSaveManager } from './save-manager.mjs';
 import { availableGameLanguages, gameLanguageManifest } from './game-language.mjs';
 import { languageNames, savedLanguage, setPageLanguage } from './launcher-text.mjs';
 import { normalizeManifest, RemotePakStore } from './remote-pak.mjs';
@@ -10,6 +11,8 @@ import { createBrowserWidgets } from './browser-widgets.mjs';
 import { browserWindowMenu } from './window-menu.mjs';
 import { createWorkletOutput } from './audio-device.mjs';
 import { installGameViewport } from './game-viewport.mjs';
+import { acquireGameSaveLock } from './save-lock.mjs';
+import { hasPendingSaveImport, recoverSaveImport } from './save-transfer.mjs';
 
 const byId = id => document.getElementById(id);
 const canvas = byId('canvas'), stage = byId('stage'), launcher = byId('launcher');
@@ -46,6 +49,7 @@ const language = byId('language');
 const startButton = byId('start-game');
 let catalog, checkingCatalog = false;
 let copy = setPageLanguage(savedLanguage());
+installSaveManager(() => copy);
 let buttonLabel = 'loading';
 function setButtonLabel(key) {
     buttonLabel = key;
@@ -175,8 +179,7 @@ async function checkCatalog() {
             option.lang = tag;
             return option;
         }));
-        const preferred = savedLanguage();
-        language.value = tags.includes(preferred) ? preferred : tags[0];
+        language.value = savedLanguage(tags);
         copy = setPageLanguage(language.value);
         language.disabled = false;
         catalog = manifest;
@@ -199,7 +202,7 @@ async function loadRuntime() {
     }
 }
 
-async function prepareRuntime(audio) {
+async function prepareRuntime(audio, holdSaveLock) {
     let timer;
     const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => {
@@ -210,7 +213,7 @@ async function prepareRuntime(audio) {
         // resume() runs in the original button gesture, before any await.
         return await Promise.race([timeout, Promise.all([
             loadRuntime(), createWorkletOutput(audio), audio.resume(),
-            navigator.storage.getDirectory().catch(() => {
+            navigator.storage.getDirectory().then(holdSaveLock, () => {
                 throw new Error(copy.openStorage);
             })
         ])]);
@@ -229,10 +232,30 @@ launcher.addEventListener('submit', async event => {
     const tag = language.value;
     byId('settings').disabled = true;
     let audio, widgets, prefetch, store, enteredFactory = false, gameError, sessionEnded = false;
+    let releaseSaveLock;
 
     const visibility = () => prefetch?.setVisible(!document.hidden);
 
-    function finish(message, cleanExit = false) {
+    async function holdSaveLock(root) {
+        if (sessionEnded) return;
+        let release;
+        try {
+            release = await acquireGameSaveLock(() => hasPendingSaveImport(root), () => recoverSaveImport(root));
+        } catch (error) {
+            const message = error.name === 'NotSupportedError' ? copy.saveRecoveryError :
+                error.code === 'restore-failed' ? copy.restoreFailed : copy.openStorage;
+            throw new Error(message, {cause:error});
+        }
+        if (!release) throw new Error(copy.busySaves);
+        if (sessionEnded) await release();
+        else releaseSaveLock = release;
+    }
+
+    function finish(message, cleanExit = false, runtimeExited = false) {
+        // onExit follows pthread termination. A factory abort can leave workers
+        // with live OPFS handles; the reload button retires that document and
+        // the browser releases its Web Lock along with it.
+        if (!enteredFactory || runtimeExited) releaseSaveLock?.();
         if (sessionEnded) return;
         sessionEnded = true;
         document.removeEventListener('visibilitychange', visibility);
@@ -275,7 +298,7 @@ launcher.addEventListener('submit', async event => {
         setButtonLabel('preparing');
         status(copy.loadRuntime);
         const manifest = gameLanguageManifest(catalog, tag);
-        const [createGame, output] = await prepareRuntime(audio);
+        const [createGame, output] = await prepareRuntime(audio, holdSaveLock);
         globalThis.wa2AudioStats = () => output.stats();
         const files = manifest.files;
         status(copy.loadOpening);
@@ -330,7 +353,7 @@ launcher.addEventListener('submit', async event => {
                 if (event === 'error') { gameError = detail; status(detail); }
             },
             onAbort(reason) { finish(copy.aborted + ' ' + (gameError || reason)); },
-            onExit(code) { finish(gameError || (code ? copy.exitCode + ' ' + code : copy.exited), code === 0 && !gameError); }
+            onExit(code) { finish(gameError || (code ? copy.exitCode + ' ' + code : copy.exited), code === 0 && !gameError, true); }
         });
     } catch (error) {
         finish(error.message || String(error));

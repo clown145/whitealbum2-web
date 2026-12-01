@@ -3,6 +3,10 @@
 !game.css
 !game.mjs
 !launcher-text.mjs
+!save-manager.mjs
+!save-transfer.mjs
+!save-zip.mjs
+!save-lock.mjs
 !game-language.mjs
 !widget-labels.mjs
 !title-background.webp

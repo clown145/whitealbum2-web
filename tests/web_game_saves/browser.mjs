@@ -6,15 +6,22 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { serveWebPak } from '../../scripts/serve_web_pak.mjs';
+import { checkPcSaveExchange, installTransferModules, transferAotSlots } from './transfer.mjs';
 
 const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
 const engine = process.env.WEBKIT === '1' ? webkit : chromium;
-const server = await serveWebPak(resolve(process.argv[2] || 'build/web-game/save-check'));
+const site = resolve(process.argv[2] || 'build/web-game/save-check');
+const server = await serveWebPak(site);
 const profile = await mkdtemp(join(tmpdir(), 'wa2-browser-save-check-'));
 const snapshots = [];
+const pcSamples = process.env.WA2_PC_SAVE_SAMPLE_DIR;
+// A second loopback origin keeps the PC fixture isolated even on WebKit
+// versions that share origin storage between persistent context directories.
+const pcServer = pcSamples ? await serveWebPak(site) : null;
+let pcSlotCount;
 try {
-    for (const phase of ['write', 'update', 'read']) {
-        const context = await engine.launchPersistentContext(profile, {
+    for (const phase of ['write', 'update', 'transfer', 'read', ...(pcSamples ? ['pc-exchange','pc-preview'] : [])]) {
+        const context = await engine.launchPersistentContext(join(profile, phase.startsWith('pc-') ? 'pc' : 'aot'), {
             headless: true, viewport: {width:390, height:844}, hasTouch:true, isMobile:true,
             ...(engine === chromium && {executablePath:process.env.CHROME_BIN || undefined, args:['--disable-dev-shm-usage']})
         });
@@ -23,10 +30,17 @@ try {
             page.on('pageerror', e => console.error(e));
             page.on('console', m => { if (m.type() === 'error') console.error(m.text()); });
             await page.route('**/favicon.ico', route => route.fulfill({status: 204}));
-            await page.goto(server.url + '/demo/manifest.json');
-            const story = await page.evaluate(async phase => {
+            await page.goto((phase.startsWith('pc-') ? pcServer : server).url + '/demo/manifest.json');
+            if (phase === 'transfer' || phase === 'pc-exchange') {
+                await installTransferModules(page);
+                if (phase === 'transfer') await transferAotSlots(page);
+                else pcSlotCount = await checkPcSaveExchange(page, resolve(pcSamples), profile);
+                continue;
+            }
+            const {story, previews} = await page.evaluate(async phase => {
                 const factory = (await import('/game-saves-check.mjs')).default;
                 const story = [];
+                let previews;
                 await new Promise((ok, fail) => {
                     const timer = setTimeout(() => fail(new Error('AOT save check timed out in ' + phase)), 60000);
                     let passed = false;
@@ -40,14 +54,20 @@ try {
                                 image?.buffer instanceof ArrayBuffer, image ? image[24] : null, pos.skin]);
                         },
                         wa2StoryEventCount() { return story.length; },
+                        wa2PcPreviewed(count) { previews = count; },
                         wa2ReadRange() { throw new Error('Unexpected resource read'); },
                         wa2SaveTest(problem) { if (problem) fail(new Error(problem)); else passed = true; },
                         onExit(code) { clearTimeout(timer); passed && code === 0 ? ok() : fail(new Error('Save check exited ' + code)); },
                         onAbort(reason) { clearTimeout(timer); fail(new Error(String(reason))); }
                     }).catch(fail);
                 });
-                return story;
+                return {story, previews};
             }, phase);
+            if (phase === 'pc-preview') {
+                assert.equal(previews, pcSlotCount);
+                console.log('The original AOT preview routine read all ' + previews + ' imported PC slots and matched every header and thumbnail byte.');
+                continue;
+            }
             if (phase !== 'write') {
                 assert.deepEqual(story, [
                     ['1001', 'ck-gal', 28, null, false, 1001, 36, 'LSCR', true, 1, 4],
@@ -84,5 +104,6 @@ try {
     console.log('Passed original manual/quick serialization, thumbnails, restored scene fields, script positions, variables and INI updates across ' + engine.name() + ' process restarts.');
 } finally {
     await server.close();
+    await pcServer?.close();
     await rm(profile, {recursive: true, force: true});
 }

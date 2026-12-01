@@ -1,10 +1,51 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { savedLanguage } from '../hosts/web-game/launcher-text.mjs';
 import { availableGameLanguages, gameLanguageManifest } from '../platform/web/game-language.mjs';
 
 function manifest(...names) {
     return { version: 1, files: names.map(path => ({ path, size: 1024, etag: '"test"' })) };
 }
+
+test('saved language, ordered browser locales and fallback only choose available packs', t => {
+    let preference = null;
+    const browser = { languages: ['fr-FR', 'ja'], language: 'zh-TW' };
+    const storage = { getItem(key) {
+        assert.equal(key, 'wa2-language');
+        return preference;
+    } };
+    for (const [name, value] of Object.entries({ navigator: browser, localStorage: storage })) {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+        Object.defineProperty(globalThis, name, { configurable: true, value });
+        t.after(() => {
+            if (previous) Object.defineProperty(globalThis, name, previous);
+            else delete globalThis[name];
+        });
+    }
+
+    const installed = ['zh-CN', 'ja-JP'];
+    assert.equal(savedLanguage(installed), 'ja-JP');
+    preference = 'zh-CN';
+    assert.equal(savedLanguage(installed), 'zh-CN');
+    preference = 'en-US';
+    assert.equal(savedLanguage(installed), 'ja-JP');
+    browser.languages = ['zh-Hant-HK', 'ja-JP'];
+    assert.equal(savedLanguage(installed), 'zh-CN');
+    browser.languages = ['invalid language', 'en-GB'];
+    assert.equal(savedLanguage(['uk-UA', 'en-US']), 'en-US');
+    preference = null;
+    assert.equal(savedLanguage(['uk-UA', 'en-US']), 'en-US');
+    browser.languages = [];
+    assert.equal(savedLanguage(installed), 'zh-CN');
+    browser.language = 'ja-JP';
+    assert.equal(savedLanguage(installed), 'ja-JP');
+    browser.language = 'de';
+    assert.equal(savedLanguage(['ja-JP', 'zh-CN']), 'zh-CN');
+    assert.equal(savedLanguage(['uk-UA', 'ja-JP']), 'uk-UA');
+    storage.getItem = () => { throw new Error('Storage is blocked'); };
+    browser.language = 'ja';
+    assert.equal(savedLanguage(installed), 'ja-JP');
+});
 
 test('only languages with their required Main resources are selectable', () => {
     const base = ['GRP.PAK', 'ck-gal.pak', 'fon.pak', 'SCRIPT.PAK', 'fnt.pak'];

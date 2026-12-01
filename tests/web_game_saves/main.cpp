@@ -10,6 +10,7 @@
 #include <emscripten/threading.h>
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <fstream>
@@ -144,6 +145,27 @@ void readSlot(wr::Process& p, U32 slot, const char* name, U32 marker) {
             ram.load(vm + 0x8cac, 32) == (marker == 29 ? 28u : 20u),
             "AOT restore did not resume the selected script position");
 }
+unsigned checkPcPreviews(wr::Process& p, const std::filesystem::path& root) {
+    const auto bank = root / "Documents" / "Leaf" / "WHITE ALBUM2";
+    unsigned checked = 0;
+    // This phase opens only the copies imported into the temporary OPFS profile.
+    // The shared reader places the original header and thumbnail in consecutive blocks.
+    for (unsigned i = 0; i <= 100; ++i) {
+        char name[16] = "save_Q.sav";
+        if (i < 100) std::snprintf(name, sizeof(name), "save_%02u.sav", i);
+        if (!std::filesystem::exists(bank / name)) continue;
+        std::array<std::uint8_t, 88 + 128 * 128 * 4> expected{}, loaded{};
+        std::ifstream input(bank / name, std::ios::binary);
+        require(bool(input.read(reinterpret_cast<char*>(expected.data()), expected.size())), "Incomplete PC slot preview");
+        const auto slot = i == 100 ? 0xffffffffu : i;
+        require(p.callback(0x4234c0, std::array<U32, 6>{slot,0,0,0,0,0}, false) == 1,
+                "AOT preview reader could not read an imported PC slot");
+        p.memory.copy_out(header, loaded);
+        require(loaded == expected, "AOT PC slot header/thumbnail differ from imported bytes");
+        ++checked;
+    }
+    return checked;
+}
 void checkStoryPosition(wr::Process& p) {
     // The real full restore above installed this synthetic BNR on the guest heap.
     wa2::web::StoryPosition story;
@@ -213,7 +235,7 @@ void setting(wr::Process& p, const char* filename, const char* key, unsigned exp
 int main(int argc, char** argv) {
     try {
         const auto phase = argc == 2 ? std::string(argv[1]) : "";
-        require(phase == "write" || phase == "update" || phase == "read", "unknown phase");
+        require(phase == "write" || phase == "update" || phase == "read" || phase == "pc-preview", "unknown phase");
         wa2::web::mount_game_files();
         wr::ProcessOptions options;
         options.data_root = "/saves/wa2-main";
@@ -232,6 +254,11 @@ int main(int argc, char** argv) {
         require(p.callback(0x485d54, std::array<U32, 1>{1}, false) != 0, "CRT heap initialization failed");
         require(p.callback(0x47bbc8, {}, false) != 0, "CRT thread initialization failed");
         put(p.memory, 0xa39d28, "C:\\WinRecomp");
+        if (phase == "pc-preview") {
+            const auto count = checkPcPreviews(p, options.data_root);
+            MAIN_THREAD_EM_ASM({ Module['wa2PcPreviewed']($0); Module['wa2SaveTest'](null); }, count);
+            return 0;
+        }
         put(p.memory, 0x4d2d3c, "Synthetic save slot");
         scriptVariables(p);
         // The four voice channels are idle until a sound device owns a voice.

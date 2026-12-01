@@ -8,13 +8,14 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { checkMobilePlay } from './web_mobile_play.mjs';
+import { checkSaveManager } from './web_save_manager.mjs';
 const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
 const assets = new Map(Object.entries({
     '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
-    '/launcher-text.mjs': 'hosts/web-game/launcher-text.mjs',
+    '/launcher-text.mjs': 'hosts/web-game/launcher-text.mjs', '/save-manager.mjs': 'hosts/web-game/save-manager.mjs',
     '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
     ...Object.fromEntries(['window-menu', 'widget-labels', 'game-language', 'game-viewport', 'startup-bundles', 'bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
-        'story-prefetch', 'story-prediction'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
+        'story-prefetch', 'story-prediction', 'save-transfer', 'save-zip', 'save-lock'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
 }));
 const fakeModule = `export default async function(options) {
     window.fixture = options;
@@ -51,6 +52,7 @@ const server = createServer(async (req, res) => {
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Content-Type', path.endsWith('.mjs') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : path.endsWith('.webp') ? 'image/webp' : 'text/html; charset=utf-8');
     if (assets.has(path)) return res.end(await readFile(assets.get(path)));
+    if (path === '/fixture-peer') return res.end('<!doctype html><title>Storage peer</title>');
     if (titleArt.has(path)) return res.end(titleArt.get(path));
     if (path === '/winter-studio.webp') return res.end(titleArt.get('/title-background.webp'));
     if (path === '/wa2-game.mjs') return res.end(fakeModule);
@@ -77,10 +79,13 @@ try {
             ? await webkit.launchPersistentContext(resolve(profileRoot,'device-' + persistentContexts.length), {headless:true,...options})
             : await browser.newContext(options);
         if (profileRoot) persistentContexts.push(context);
-        await context.addInitScript(() => { window.AudioContext = class { resume() {} async close() {} }; });
+        await context.addInitScript(() => { window.AudioContext = class {
+            resume() { window.fixtureAudioGesture = navigator.userActivation?.isActive; }
+            async close() {}
+        }; });
         return context.newPage();
     }
-    const page = await pageFor({ viewport: { width: 960, height: 640 }, deviceScaleFactor: 2 });
+    const page = await pageFor({ locale:'zh-CN', viewport: { width: 960, height: 640 }, deviceScaleFactor: 2 });
     const preferenceWrites = [];
     await page.exposeFunction('recordPreference', (key, value) => preferenceWrites.push([key, value]));
     await page.addInitScript(() => {
@@ -112,6 +117,28 @@ try {
     assert.deepEqual(await logo.evaluate(img => [img.naturalWidth,img.naturalHeight]), [752,448]);
     assert.deepEqual(await background.evaluate(img => [img.naturalWidth,img.naturalHeight]), [1280,856]);
     assert(!await page.locator('.title-type').isVisible());
+    const screen = page.locator('#launch-screen');
+    const palette = () => screen.evaluate(el =>
+        [getComputedStyle(el).color, getComputedStyle(el.querySelector('form')).backgroundColor]);
+    const snowMoves = () => page.locator('.snowfall').evaluate(el => {
+        if (getComputedStyle(el).display === 'none') return false;
+        return [null,'::before','::after'].some(pseudo => {
+            const style = getComputedStyle(el, pseudo);
+            return style.animationName !== 'none' && parseFloat(style.animationDuration) > 0 &&
+                style.animationPlayState !== 'paused';
+        });
+    });
+    await page.emulateMedia({colorScheme:'light', reducedMotion:'no-preference'});
+    const light = await palette();
+    assert(await snowMoves());
+    await page.emulateMedia({colorScheme:'dark', reducedMotion:'reduce'});
+    const dark = await palette();
+    assert.notEqual(light[0], dark[0]);
+    assert.notEqual(light[1], dark[1]);
+    assert(!await snowMoves());
+    await page.emulateMedia({colorScheme:'light', reducedMotion:'no-preference'});
+    assert.deepEqual(await palette(), light);
+    const manage = page.locator('#manage-saves'), saveDialog = page.locator('#save-manager');
     for (const [width,height] of [[1440,900],[960,640],[620,850],[390,844],[320,568]]) {
         await page.setViewportSize({width,height});
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -119,6 +146,14 @@ try {
         const title = await logo.boundingBox(), controls = await page.locator('.launch-controls').boundingBox();
         assert(scene && title && controls);
         assert(title.width > 100 && title.height > 50 && title.x >= scene.x - 1 && title.x + title.width <= scene.x + scene.width + 1);
+        const button = await manage.boundingBox();
+        assert(button && button.width >= 44 && button.height >= 44 && button.x >= scene.x - 1 &&
+            button.x + button.width <= scene.x + scene.width + 1 && button.y >= scene.y - 1 &&
+            button.y + button.height <= scene.y + scene.height + 1, JSON.stringify({width,height,button,scene}));
+        assert(await manage.evaluate(el => {
+            const box = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }));
         for (const control of [start,language]) {
             const rect = await control.boundingBox();
             assert(rect && rect.height >= 44 && rect.x>=0 && rect.y>=0 && rect.x+rect.width<=width+1 && rect.y+rect.height<=height+1,
@@ -132,13 +167,36 @@ try {
         }
     }
     await page.setViewportSize({width:960,height:640});
+    await manage.focus();
+    await manage.press('Enter');
+    await saveDialog.waitFor({state:'visible'});
+    assert(await saveDialog.evaluate(el => el.matches(':modal')));
+    await page.waitForFunction(() => !document.querySelector('#close-saves').disabled);
+    await page.keyboard.press('Escape');
+    await saveDialog.waitFor({state:'hidden'});
+    assert(await manage.evaluate(el => el === document.activeElement));
     await language.selectOption('ja-JP');
     assert.equal(await page.locator('html').getAttribute('lang'), 'ja-JP');
     assert.equal(await page.locator('label[for="language"] [data-text="language"]').textContent(), 'ゲームの言語');
     assert.equal(await page.locator('#menu-toggle').textContent(), 'ゲームメニュー');
     assert.equal(await page.locator('#canvas').getAttribute('aria-label'), 'ゲーム画面');
+    const peer = await page.context().newPage();
+    await peer.goto(url + '/fixture-peer');
+    const peerTransfer = () => peer.evaluate(async () => {
+        const {acquireSaveLock} = await import('./save-lock.mjs');
+        window.releaseTransfer = await acquireSaveLock('exclusive');
+        return !!window.releaseTransfer;
+    });
+    assert(await peerTransfer());
     await page.getByRole('button', {name:'ゲームを始める'}).click();
+    await page.getByRole('button', {name:'もう一度起動'}).waitFor();
+    assert.match(await page.locator('#launch-notice').textContent(), /セーブデータ/);
+    assert(!await page.evaluate(() => !!window.fixture));
+    await peer.evaluate(() => window.releaseTransfer());
+    await start.click();
     await page.waitForFunction(() => !!window.fixture);
+    assert.notEqual(await page.evaluate(() => window.fixtureAudioGesture), false);
+    assert.equal(await peerTransfer(), false);
     assert.deepEqual(await page.evaluate(() => window.fixture.arguments), ['--language', 'ja-JP']);
     assert.deepEqual(manifestRequests,[override,override]);
     assert(!await page.locator('#launch-screen').isVisible());
@@ -202,6 +260,9 @@ try {
     await page.getByRole('button', {name:'ゲームを始める'}).waitFor();
     assert.equal(await page.locator('#language').inputValue(),'ja-JP');
     assert.equal(await page.locator('html').getAttribute('lang'),'ja-JP');
+    assert(await peerTransfer());
+    await peer.evaluate(() => window.releaseTransfer());
+    await peer.close();
     assert.equal(await page.evaluate(async () => {
         const root = await navigator.storage.getDirectory();
         const handle = await root.getFileHandle('fixture-save');
@@ -212,15 +273,26 @@ try {
     assert(!JSON.stringify(preferenceWrites).includes('private'));
     assert(!JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes('private'));
 
-    const touch = await pageFor({ viewport:{width:390,height:844}, deviceScaleFactor:2, hasTouch:true, isMobile:true });
-    await touch.addInitScript(() => localStorage.setItem('wa2-language', 'en-US'));
+    const japanese = await pageFor({locale:'ja-JP', viewport:{width:960,height:640}});
+    await japanese.goto(url);
+    await japanese.getByRole('button', {name:'ゲームを始める'}).waitFor();
+    assert.equal(await japanese.locator('#language').inputValue(),'ja-JP');
+    assert.equal(await japanese.evaluate(() => localStorage.getItem('wa2-language')),null);
+    await japanese.context().close();
+
+    const touch = await pageFor({ locale:'ja-JP', viewport:{width:390,height:844}, deviceScaleFactor:2, hasTouch:true, isMobile:true });
     await touch.goto(url);
-    await touch.getByRole('button', {name:'开始游戏'}).waitFor();
-    assert.equal(await touch.locator('#language').inputValue(),'zh-CN');
-    assert.equal(await touch.locator('html').getAttribute('lang'),'zh-CN');
+    await touch.getByRole('button', {name:'ゲームを始める'}).waitFor();
+    assert.equal(await touch.evaluate(() => localStorage.getItem('wa2-language')),null);
+    assert.equal(await touch.locator('#language').inputValue(),'ja-JP');
+    assert.equal(await touch.locator('html').getAttribute('lang'),'ja-JP');
     assert.equal(await touch.locator('#language option[value="en-US"]').count(),0);
     assert(await touch.locator('#touch-menu-hint').isVisible());
-    await touch.locator('#launcher button').tap();
+    await touch.locator('#manage-saves').tap();
+    await touch.locator('#save-manager').waitFor({state:'visible'});
+    await touch.locator('#close-saves').tap();
+    await touch.locator('#save-manager').waitFor({state:'hidden'});
+    await touch.locator('#start-game').tap();
     await touch.waitForFunction(() => !!window.fixture);
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
     assert(!await touch.locator('#touch-menu-hint').isVisible());
@@ -265,7 +337,11 @@ try {
     await touch.touchscreen.tap(120,440);
     assert(!await panel.isVisible());
     await checkMobilePlay(touch);
-    const production = await pageFor({viewport:{width:1024,height:720},ignoreHTTPSErrors:true});
+    const saves = await pageFor({locale:'zh-CN', viewport:{width:390,height:844}});
+    await saves.goto(url);
+    await checkSaveManager(saves);
+    await saves.context().close();
+    const production = await pageFor({locale:'zh-CN', viewport:{width:1024,height:720},ignoreHTTPSErrors:true});
     await production.addInitScript(() => localStorage.setItem('wa2-language', 'uk-UA'));
     // The fully qualified localhost name resolves to the real loopback server
     // and falls outside the launcher's three explicit development hosts.

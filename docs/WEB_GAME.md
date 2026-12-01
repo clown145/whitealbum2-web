@@ -39,7 +39,21 @@ python3 scripts/build_web_title_art.py --resources build/web-local-paks --output
 | 手动槽位、快速存档、全局章节及影片解锁 | `wa2-main/Documents/Leaf/WHITE ALBUM2/` 下的 `save_NN.sav`、`save_Q.sav`、`Sys.sav` |
 | 游戏音量、显示等设置 | `wa2-main/` 下的 `system.ini`、`d3d.ini` |
 
-网页启动器的语言单独保存在同源浏览器偏好中。复核槽位和游戏配置时，可以在已配置的构建树中执行 `cmake --build build/web-game --target game-saves-check --parallel 1`，再执行 `node tests/web_game_saves/browser.mjs`。测试默认使用 Chromium，也可用 `WEBKIT=1 node tests/web_game_saves/browser.mjs` 检查 WebKit。它使用独立的合成场景和临时持久化配置，写入手动第 17 槽和快存，关闭浏览器后重开并覆盖手动槽，再次重启读取两槽。通过原游戏的 AOT 存取入口核对了缩略图、场景状态、脚本变量，通过游戏使用的配置接口核对了音乐音量、音效音量和显示宽度。
+首页使用原生 HTML、CSS 和 JavaScript 模块。首页和存档面板跟随系统的浅色或深色设置。标题和落雪动效只在首页短暂播放；启用系统“减少动态效果”时显示静态画面。
+
+首次打开时，启动器按浏览器报告的首选语言顺序（`navigator.languages`、`navigator.language`）与当前资源清单匹配。日语浏览器优先使用日语，繁体中文偏好匹配当前提供的简体中文包。没有任何匹配时优先选择简体中文，再回退到清单中的首个可用选项。手动选择会保存在本站，之后优先使用。复核槽位和游戏配置时，可以在已配置的构建树中执行 `cmake --build build/web-game --target game-saves-check --parallel 1`，再执行 `node tests/web_game_saves/browser.mjs`。测试默认使用 Chromium，也可用 `WEBKIT=1 node tests/web_game_saves/browser.mjs` 检查 WebKit。它使用独立的合成场景和临时持久化配置，写入手动第 17 槽和快存，关闭浏览器后重开并覆盖手动槽，再次重启读取两槽。通过原游戏的 AOT 存取入口核对了缩略图、场景状态、脚本变量，通过游戏使用的配置接口核对了音乐音量、音效音量和显示宽度。
+
+### 和 PC 互传存档
+
+在首页右上角打开 **存档管理**。所有文件操作均在当前浏览器进行。升级前已打开的旧版游戏标签页请先正常退出，再开始导入或导出。
+
+- **从 PC 导入**。打开 Windows 文档中的 `Leaf/WHITE ALBUM2/`，选择一个或多个 `save_00.sav` 至 `save_99.sav`、`save_Q.sav` 或 `Sys.sav`。单独选择的文件导入本篇目录。查看导入清单并确认后才会写入，同名槽位会标为“覆盖”。
+- **保留章节目录**。如需保留独立的初始篇或终章存档，请将 `WHITE ALBUM2 -introductory chapter-` 或 `WHITE ALBUM2 -closing chapter-` 文件夹连同目录名打包为 ZIP 后导入。支持普通的未加密 ZIP，内含原样存储或 Deflate 压缩的存档。
+- **导出到 PC**。点击 **下载 ZIP**，备份包含本站已有的手动槽、快存与系统进度。关闭 PC 游戏后，把压缩包中 `Documents/Leaf/` 下对应的文件夹复制到 Windows 的“文档/Leaf/”中。同名文件会替换 PC 上的旧进度，可先保留旧文件的副本。
+
+浏览器保留存档原始字节，导入时检查文件结构和目标目录。校验范围是 WHITE ALBUM2 本篇。同名 `Sys.sav` 没有版本签名，请只选本篇文件。续读某个剧情点还需要与写档时相容的剧本资源。导入期间如果页面中断，下次启动或打开存档管理时会恢复未完成的写入。
+
+在 Chromium 和 WebKit 的临时存储中，已把 10 个 PC 手动槽和 1 个系统档导入、导出，再与原文件逐字节核对。重新打开浏览器后，共享 AOT 的存档预览入口读出了全部 10 个槽的原始头和缩略图。另用合成的剧情数据验证了手动槽和快存经备份还原后能恢复脚本位置与变量；实际 PC 槽的后续剧情和 Windows 实机的反向续玩未逐项验证。
 
 ## 开场预载
 

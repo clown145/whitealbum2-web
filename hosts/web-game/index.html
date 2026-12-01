@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#eef3f6">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#e6edf0">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111b26">
   <title>WHITE ALBUM2 本篇</title>
   <link rel="stylesheet" href="./game.css">
   <link rel="modulepreload" href="./game.mjs">
@@ -15,6 +17,10 @@
         <fieldset id="settings" aria-labelledby="game-title">
           <div class="title-scene">
             <img id="scene-art" src="./title-background.webp" width="1280" height="856" fetchpriority="high" alt="">
+            <div class="snowfall" aria-hidden="true"></div>
+            <button id="manage-saves" type="button" aria-haspopup="dialog" aria-controls="save-manager" disabled>
+              <span class="save-symbol" aria-hidden="true"></span><span data-text="manageSaves">存档管理</span>
+            </button>
             <h1 id="game-title" lang="en" aria-label="WHITE ALBUM2">
               <span class="title-type">WHITE ALBUM<span>2</span></span>
               <img id="title-art" src="./title-logo.webp" width="752" height="448" alt="">
@@ -41,6 +47,38 @@
           </div>
         </fieldset>
       </form>
+      <dialog id="save-manager" aria-labelledby="save-manager-title">
+        <header class="save-header">
+          <h2 id="save-manager-title" data-text="manageSaves">存档管理</h2>
+          <button type="button" id="close-saves" data-label="closeSaves" aria-label="关闭存档管理">×</button>
+        </header>
+        <div class="save-content">
+          <div id="save-actions">
+            <section class="transfer-row">
+              <div><h3 data-text="importSaves">导入存档</h3>
+                <p data-text="importHint">选择 PC 本篇的 .sav 文件或存档 ZIP。单独选择的 .sav 将放入本篇目录。</p></div>
+              <button type="button" id="choose-saves" data-text="chooseSaves">选择文件</button>
+              <input id="save-files" type="file" accept=".sav,.zip" multiple hidden>
+            </section>
+            <section class="transfer-row">
+              <div><h3 data-text="exportSaves">导出备份</h3>
+                <p data-text="exportHint">将手动存档、快速存档和解锁进度打包为 ZIP。</p></div>
+              <button type="button" id="export-saves" data-text="downloadBackup">下载 ZIP</button>
+            </section>
+          </div>
+          <section id="save-review" hidden aria-labelledby="review-heading">
+            <h3 id="review-heading" data-text="reviewImport">确认导入</h3>
+            <p id="save-summary"></p>
+            <ul id="save-paths"></ul>
+            <div class="review-actions">
+              <button type="button" id="cancel-import" data-text="cancelImport">取消</button>
+              <button type="button" id="apply-import"></button>
+            </div>
+          </section>
+          <p id="save-feedback" role="status"></p>
+          <a id="backup-link" data-text="retryDownload" hidden>再次下载</a>
+        </div>
+      </dialog>
     </section>
     <section id="stage" data-label="stage" aria-label="游戏" hidden>
       <canvas id="canvas" width="1280" height="720" data-label="canvas" aria-label="游戏画面" tabindex="0"></canvas>
