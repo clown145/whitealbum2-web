@@ -26,6 +26,8 @@ python3 scripts/build_web_title_art.py --resources build/web-local-paks --output
 
 浏览器需提供安全上下文、跨源隔离、WebAssembly 线程、WebGL 2、Web Audio 和 OPFS。本机可使用 `http://127.0.0.1`，远端站点使用 HTTPS。存档写入该站点自己的浏览器存储。更换源站地址或端口会进入另一个存储空间，清除站点数据会删除存档。预期的客体存档路径和各章节的目录划分由共用存档层保留。
 
+Android 系统 WebView 默认不开放 `SharedArrayBuffer` 等需要跨源隔离的接口。选用系统内核的浏览器或应用内浏览器可能在 HTTPS 站点上也无法启动游戏。遇到跨源隔离或共享内存提示时，可复制网址到独立 Chrome 的普通标签页打开。自行部署时也请检查页面的 COOP/COEP 响应头。[Android WebView 接口文档](https://developer.android.com/reference/androidx/webkit/Profile#setCrossOriginIsolatedAllowlist(java.util.Set%3Cjava.lang.String%3E))
+
 手机横竖屏切换后，画面和触摸坐标按安全区重新计算。单指轻点或拖动对应原游戏的左键，触屏菜单里的“游戏右键”作用在最近的触摸位置。设置对话框可以滚动到确认按钮。在支持网页全屏的浏览器中，游戏内 OPTIONS 显示页的「全屏」和「窗口」会切换浏览器的真实全屏状态。顶部「画面设置」和 Alt+Enter 也能切换；用系统手势或 Esc 退出后会恢复上次的窗口尺寸。在普通浏览器标签页启动时，游戏使用窗口模式并沿用原设置中的窗口尺寸。点击剧情不会自动进入全屏。顶部菜单的勾选随浏览器的实际全屏状态更新。窗口尺寸选项控制页面内的画面大小，最大以当前可用区域为限。
 
 选择“启动设置”或原菜单中的“结束”会走游戏的正常关闭流程。确认退出后网页回到启动页。要保留当前剧情位置，请先在游戏中存档。

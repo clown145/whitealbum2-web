@@ -379,6 +379,24 @@ try {
     assert.equal(await production.locator('html').getAttribute('lang'),'en-US');
     assert.equal(await production.locator('#start-label').textContent(),'Start game');
     assert.equal(await production.locator('#menu-toggle').textContent(),'Game menu');
+    const incompatible = await pageFor({locale:'zh-CN'});
+    for (const [feature, value, message] of [
+        ['isSecureContext', false, /HTTPS.*localhost/],
+        ['crossOriginIsolated', false, /系统 WebView.*独立 Chrome/],
+        ['SharedArrayBuffer', undefined, /WebAssembly 共享内存/]
+    ]) {
+        await incompatible.goto(url);
+        const start = incompatible.getByRole('button', {name:'开始游戏'});
+        await start.waitFor();
+        await incompatible.evaluate(([feature, value]) => {
+            Object.defineProperty(window, feature, {configurable:true, value});
+        }, [feature, value]);
+        await start.click();
+        await incompatible.getByRole('button', {name:'重试启动'}).waitFor();
+        assert.match(await incompatible.locator('#launch-notice').textContent(), message);
+        assert(!await incompatible.evaluate(() => !!window.fixture));
+    }
+    await incompatible.context().close();
     const boot = await pageFor({viewport:{width:390, height:844}, hasTouch:true, isMobile:true});
     await boot.addInitScript(() => localStorage.setItem('wa2-language', 'ja-JP'));
     await boot.route('**/title-*.webp', route => route.fulfill({status:404,body:''}));

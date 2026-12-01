@@ -151,8 +151,9 @@ byId('open-settings').addEventListener('click', () => {
 });
 
 function requireBrowser() {
-    if (!globalThis.crossOriginIsolated || typeof SharedArrayBuffer !== 'function')
-        throw new Error(copy.isolated);
+    if (!globalThis.isSecureContext) throw new Error(copy.secureContext);
+    if (!globalThis.crossOriginIsolated) throw new Error(copy.isolated);
+    if (typeof SharedArrayBuffer !== 'function') throw new Error(copy.sharedMemory);
     if (!globalThis.WebGL2RenderingContext) throw new Error(copy.webgl);
     if (!navigator.storage?.getDirectory) throw new Error(copy.storage);
 }
