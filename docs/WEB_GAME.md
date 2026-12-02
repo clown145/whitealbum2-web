@@ -180,13 +180,7 @@ CMake 直接复制已压缩的 `game.css`，正常构建和浏览器测试无需
 
 正式域名为 `wa2.kisaki.love`。Wrangler 通过 Static Assets 发布 `build/web-game/site/` 的启动页和 WASM，通过 `/assets/*` 处理游戏资源。浏览器从同源清单取得带版本的文件路径。Worker 按清单记录的字节偏移访问 Hugging Face，并在服务端跟随 CDN 跳转。
 
-部署使用拥有该域名的 Cloudflare 账号和 Wrangler 4。先按下方说明配置云存档服务，再从项目根目录构建并发布站点。
-
-```sh
-nice -n 10 cmake -S hosts/web-game -B build/web-game
-nice -n 10 cmake --build build/web-game --target wa2-web-release -j1
-wrangler deploy --config hosts/web-worker/wrangler.jsonc
-```
+部署使用拥有该域名的 Cloudflare 账号和 Wrangler 4。首次发布云存档时，按下方步骤准备凭据、数据库和存储桶，再更新现有 `white-album2-web` Worker。
 
 Worker 把已校验的资源区间按清单版本、路径和起止字节写入访问者所在机房的边缘缓存，TTL 为一年。命中相同区间时直接返回 HTTP 206，响应头 `X-WA2-Cache` 提供命中状态。缓存可以提前淘汰。未带版本的清单响应在浏览器端最多缓存 60 秒。站点更新由 Static Assets 管理，入口和未带哈希的 JS、WASM 会重新验证。存档仍由当前站点的 OPFS 保存，从本机域名换到正式域名会使用独立的存档空间。
 
@@ -194,9 +188,49 @@ Worker 把已校验的资源区间按清单版本、路径和起止字节写入�
 
 ### 配置云存档服务
 
-在目标 Cloudflare 账号准备 `white-album2-cloud-save` D1 和同名私有 R2 桶，将实际 D1 ID 填入部署配置的 `CLOUD_SAVE_DB` 绑定。使用 `wrangler d1 migrations apply CLOUD_SAVE_DB --remote --config hosts/web-worker/wrangler.jsonc` 应用迁移。Worker 使用独立的 `/api/cloud-save/v1/` 路由，定时清理过期会话和暂存上传。
+**1. 创建 GitHub OAuth App。** 在 GitHub 的 Settings → Developer settings → OAuth Apps 中选择 New OAuth App，填写下表。注册后复制 Client ID，再点 Generate a new client secret。Worker 使用这两个 OAuth 凭据，由它在用户授权后换取 access token。项目无需创建 Personal Access Token。 [GitHub OAuth App 文档](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
 
-为这个域名注册 GitHub OAuth App，回调地址设为 `https://wa2.kisaki.love/api/cloud-save/v1/auth/callback`。通过 `wrangler secret put` 设置 `GITHUB_OAUTH_CLIENT_ID`、`GITHUB_OAUTH_CLIENT_SECRET` 和至少 32 随机字节编码而成的 `CLOUD_SAVE_SESSION_SECRET`。本地调试在忽略的 `.dev.vars` 或外部 `--env-file` 中设置这些值。密码使用带盐 scrypt，生产部署使用具备足够 CPU 配额的 Workers 计划。 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) · [Workers CPU 限额](https://developers.cloudflare.com/workers/platform/limits/)
+| GitHub 字段 | 填写内容 |
+| --- | --- |
+| Application name | `WHITE ALBUM2 Cloud Saves` |
+| Homepage URL | `https://wa2.kisaki.love/` |
+| Authorization callback URL | `https://wa2.kisaki.love/api/cloud-save/v1/auth/callback` |
+
+**2. 配置 Worker 密钥。** 在 `hosts/web-worker/.env.production` 中写入下列三项。该文件已被 Git 忽略，部署时交给 Wrangler 写入 Worker Secrets。用 `openssl rand -hex 32` 生成会话密钥，后续部署沿用同一个值。
+
+```dotenv
+GITHUB_OAUTH_CLIENT_ID=刚才的_Client_ID
+GITHUB_OAUTH_CLIENT_SECRET=刚才生成的_Client_Secret
+CLOUD_SAVE_SESSION_SECRET=openssl_生成的_64_位十六进制字符串
+```
+
+也可以在 Cloudflare 的 Workers & Pages → `white-album2-web` → Settings → Variables and Secrets 中，把这三项逐个添加为 Secret。使用控制台时，发布源码的命令可以省略 `--secrets-file`。本地开发使用同目录的 `.dev.vars`。账号密码校验使用带盐 scrypt，生产建议使用 Workers Paid，Free 每次调用的 CPU 上限为 10 ms。 [Workers Secrets 文档](https://developers.cloudflare.com/workers/configuration/secrets/) · [Workers CPU 限额](https://developers.cloudflare.com/workers/platform/limits/)
+
+**3. 一次性准备 D1 和私有 R2。** 从项目根目录运行以下命令。Wrangler 未登录时先执行 `wrangler login`。如果同名资源已经存在，复用现有资源。R2 桶保持私有，由 Worker 绑定读写。
+
+```sh
+wa2_worker_config=hosts/web-worker/wrangler.jsonc
+wrangler whoami
+wrangler d1 create white-album2-cloud-save --config "$wa2_worker_config"
+wrangler r2 bucket create white-album2-cloud-save --config "$wa2_worker_config"
+```
+
+将 D1 返回的 UUID 写进 `hosts/web-worker/wrangler.jsonc` 中已有的 `CLOUD_SAVE_DB` 条目的 `database_id`，保留其 `migrations_dir`。然后应用两项迁移。
+
+```sh
+wrangler d1 migrations apply CLOUD_SAVE_DB --remote --config "$wa2_worker_config"
+```
+
+**4. 更新正式站。** 当前 `build/web-game/site/` 已有同版本的 `wa2-game.mjs` 和 `wa2-game.wasm` 时，只需重新配置 CMake 来刷新网页静态文件。首次构建、缺少启动包或游戏产物时，在 CMake 配置之后运行 `nice -n 10 cmake --build build/web-game --target wa2-web-release -j1`。
+
+```sh
+nice -n 10 cmake -S hosts/web-game -B build/web-game
+wrangler deploy --config "$wa2_worker_config" --keep-vars \
+  --secrets-file hosts/web-worker/.env.production
+curl -fsS https://wa2.kisaki.love/api/cloud-save/v1/auth/session
+```
+
+`--keep-vars` 保留现有 Worker 的站点变量。未登录请求应返回 `{"state":"signed-out"}`。再打开启动页的「存档管理」，实际走一次 GitHub 验证和初次设密，退出后用站内登录名和密码重新登录。Worker 通过 `/api/cloud-save/v1/` 提供云存档接口，并定时清理过期会话和暂存上传。 [Wrangler 配置](https://developers.cloudflare.com/workers/wrangler/configuration/) · [D1 迁移](https://developers.cloudflare.com/d1/reference/migrations/)
 
 组件测试可以用 `node --test tests/web_cloud*.test.mjs tests/web_save*.test.mjs` 运行。浏览器联调脚本 `tests/web_cloud_browser.mjs` 接收回环地址上的临时 Worker，需要预先应用本地迁移并提供合成的 `fixture` 测试账号。它只操作启动页和临时 OPFS。
 
