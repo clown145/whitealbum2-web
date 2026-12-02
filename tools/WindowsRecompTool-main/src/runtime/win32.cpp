@@ -596,8 +596,22 @@ void install_win32(Process& p) {
     kernel(p,"GetFileType",1,[](auto& q){auto it=q.state().files.find(arg(q,0));if(it==q.state().files.end()){q.set_error(6);return 0u;}return it->second.type;});
     kernel(p,"SetHandleCount",1,[](auto& q){return arg(q,0);}); // obsolete Win32 API returns its input
     kernel(p,"CloseHandle",1,[](auto& q){auto it=q.state().files.find(arg(q,0));if(it!=q.state().files.end()){
-        const bool failed=it->second.owned && it->second.stream && std::fclose(it->second.stream)!=0;const auto error=errno;
-        q.state().files.erase(it);if(failed){q.set_error(file_error(error));return 0;}return 1;
+        auto file=std::move(it->second);
+        q.state().files.erase(it);
+        std::function<void()> publish;
+        std::optional<int> flush_error;
+        if(q.state().prepare_mutable_file_close && file.owned && file.stream && file.written && !file.write_failed &&
+            std::none_of(q.state().files.begin(),q.state().files.end(),[&file](const auto& entry){
+                return entry.second.write && entry.second.path==file.path;
+            })){
+            if(std::fflush(file.stream)!=0)flush_error=errno;
+            else try{publish=q.state().prepare_mutable_file_close(file.path);}catch(...){}
+        }
+        const bool failed=file.owned && file.stream && std::fclose(file.stream)!=0;
+        if(failed || flush_error){q.set_error(file_error(flush_error.value_or(errno)));return 0;}
+        // A host observer cannot change CloseHandle's guest result.
+        if(publish)try{publish();}catch(...){}
+        return 1;
     }if(q.state().mutexes.erase(arg(q,0)))return 1;if(q.state().events.erase(arg(q,0)))return 1;q.set_error(6);return 0;});
     kernel(p,"CreateFileA",7,[](auto& q){const auto name=q.read_string(arg(q,0));const auto path=guest_path(q,name);auto access=arg(q,1),share=arg(q,2),security=arg(q,3),creation=arg(q,4),flags=arg(q,5),templ=arg(q,6);
         if(security || templ || flags&~0x80u || share&~7u || access&~0xc0000000u)throw GuestFault(FaultKind::unsupported,q.cpu.eip,"unsupported CreateFileA flags/security/template");
@@ -635,7 +649,8 @@ void install_win32(Process& p) {
 #endif
         }
         std::setvbuf(file,nullptr,_IONBF,0);
-        auto id=q.state().next_handle;q.state().next_handle+=16;q.state().files[id]={file,true,read,write,1,identity,share};
+        auto id=q.state().next_handle;q.state().next_handle+=16;
+        q.state().files[id]={file,true,read,write,1,identity,share,bool(plan && write && q.state().prepare_mutable_file_close)};
         if(creation==2 || creation==4){
 #ifdef _WIN32
             q.set_error(external?(exists?183:0):open_error_code);
@@ -657,12 +672,16 @@ void install_win32(Process& p) {
         ssize_t count;do{count=write?::write(fileno(f.stream),data.data(),size) : ::read(fileno(f.stream),data.data(),size);}while(count<0 && errno==EINTR);
         success=count>=0;if(success)done=U32(count);else q.set_error(file_error(errno));
 #endif
+        if(write && f.observe_write){
+            f.written|=success && done!=0;
+            f.write_failed|=!success || done!=size;
+        }
         if(!write && done)q.memory.copy_in(pointer,std::span(data.data(),done));q.memory.store(transferred,done,32);return success?1:0;});
     kernel(p,"FlushFileBuffers",1,[](auto& q){auto it=q.state().files.find(arg(q,0));if(it==q.state().files.end()){q.set_error(6);return 0;}
 #ifdef _WIN32
-        if(!::FlushFileBuffers(file_handle(it->second))){q.set_error(::GetLastError());return 0;}
+        if(!::FlushFileBuffers(file_handle(it->second))){it->second.write_failed=it->second.observe_write;q.set_error(::GetLastError());return 0;}
 #else
-        if(!it->second.write){q.set_error(5);return 0;}if(::fsync(fileno(it->second.stream))){q.set_error(file_error(errno));return 0;}
+        if(!it->second.write){q.set_error(5);return 0;}if(::fsync(fileno(it->second.stream))){it->second.write_failed=it->second.observe_write;q.set_error(file_error(errno));return 0;}
 #endif
         return 1;});
 
@@ -687,12 +706,13 @@ void install_win32(Process& p) {
 #endif
         if(position<0){q.set_error(6);return 0xffffffffu;}if(high)q.memory.store(high,U32(std::uint64_t(position)>>32),32);if(U32(position)==0xffffffffu)q.set_error(0);return U32(position);});
     kernel(p,"SetEndOfFile",1,[](auto& q){auto it=q.state().files.find(arg(q,0));if(it==q.state().files.end()){q.set_error(6);return 0;}auto& f=it->second;if(!f.write || !q.options.allow_file_write){q.set_error(5);return 0;}
-        if(std::fflush(f.stream)){q.set_error(5);return 0;}
+        if(std::fflush(f.stream)){f.write_failed=f.observe_write;q.set_error(5);return 0;}
 #ifdef _WIN32
-        if(!::SetEndOfFile(file_handle(f))){q.set_error(::GetLastError());return 0;}
+        if(!::SetEndOfFile(file_handle(f))){f.write_failed=f.observe_write;q.set_error(::GetLastError());return 0;}
 #else
-        const auto position=::lseek(fileno(f.stream),0,SEEK_CUR);if(position<0 || ::ftruncate(fileno(f.stream),position)){q.set_error(file_error(errno));return 0;}
+        const auto position=::lseek(fileno(f.stream),0,SEEK_CUR);if(position<0 || ::ftruncate(fileno(f.stream),position)){f.write_failed=f.observe_write;q.set_error(file_error(errno));return 0;}
 #endif
+        f.written=f.observe_write;
         return 1;});
     kernel(p,"FindFirstFileA",2,[](auto& q){const auto name=q.read_string(arg(q,0));auto path=guest_path(q,name);const auto out=arg(q,1);q.memory.check(out,320,Memory::Write);
         auto state=std::make_shared<Win32State::Find>();

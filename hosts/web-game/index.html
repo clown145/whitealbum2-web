@@ -147,6 +147,11 @@
                   <progress id="cloud-meter" max="16777216" value="0" aria-labelledby="cloud-usage"></progress>
                   <p id="cloud-usage"></p>
                 </div>
+                <label id="cloud-auto-control" hidden>
+                  <input id="cloud-auto-enabled" type="checkbox" checked>
+                  <span data-cloud="automatic">自动同步</span>
+                </label>
+                <p id="cloud-auto-status" role="status" hidden></p>
                 <div class="cloud-actions">
                   <button class="frost-control cloud-primary" type="button" id="cloud-sync" data-cloud="sync">立即同步</button>
                   <button class="frost-control" type="button" id="cloud-history" data-cloud="history" aria-expanded="false" aria-controls="cloud-versions">历史版本</button>

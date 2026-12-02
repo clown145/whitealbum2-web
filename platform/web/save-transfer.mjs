@@ -229,6 +229,12 @@ export async function snapshotCloudSaves(root) {
     return entries;
 }
 
+export async function readCloudSaveSnapshot(root, path) {
+    if (canonicalizeSavePath(path) !== path) invalidSave();
+    const file = await currentFile(root,path);
+    return file ? {path,file,size:file.size,hash:await digest(file)} : null;
+}
+
 async function applySaveChanges(root, entries, previous) {
     let journal, live = false;
     try {

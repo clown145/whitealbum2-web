@@ -12,9 +12,11 @@
 #include <array>
 #include <cstdio>
 #include <filesystem>
+#include <fcntl.h>
 #include <iostream>
 #include <fstream>
 #include <map>
+#include <unistd.h>
 
 namespace {
 using wr::U32;
@@ -230,6 +232,64 @@ void setting(wr::Process& p, const char* filename, const char* key, unsigned exp
     require(kernel(p,"GetPrivateProfileIntA",{section,setting,9876,file}) == expected,
             "profile value differs");
 }
+
+void checkSavePublication(wr::Process& p) {
+    const auto buffer = p.allocate_bytes(8);
+    p.memory.store(buffer, 0x41, 8);
+    auto open = [&](U32 path) {
+        const auto handle = kernel(p, "CreateFileA", {path,0x40000000,7,0,2,128,0});
+        require(handle != 0xffffffffu, "could not create publication fixture");
+        return handle;
+    };
+    auto write = [&](U32 handle) { return kernel(p, "WriteFile", {handle,buffer,1,buffer+4,0}); };
+    auto close = [&](U32 handle) { return kernel(p, "CloseHandle", {handle}); };
+    auto remove = [&](U32 path) { require(kernel(p, "DeleteFileA", {path}) == 1, "could not remove publication fixture"); };
+
+    const auto system = p.put_string("Sys.sav");
+    const auto systemHandle = open(system);
+    require(write(systemHandle) == 1 && kernel(p, "SetFilePointer", {systemHandle,0x80000,0,0}) == 0x80000 &&
+            kernel(p, "SetEndOfFile", {systemHandle}) == 1 && close(systemHandle) == 1, "system save publication failed");
+    remove(system);
+
+    const auto setting = p.put_string("default.ini");
+    const auto settingHandle = open(setting);
+    require(write(settingHandle) == 1 && close(settingHandle) == 1, "configuration fixture write failed");
+    remove(setting);
+
+    const auto disabled = p.put_string("save_97.sav");
+    MAIN_THREAD_EM_ASM({ Module['wa2EnableTestCapture'](false); });
+    const auto disabledHandle = open(disabled);
+    require(write(disabledHandle) == 1 && close(disabledHandle) == 1, "disabled fixture write failed");
+    MAIN_THREAD_EM_ASM({ Module['wa2EnableTestCapture'](true); });
+    remove(disabled);
+
+    const auto failed = p.put_string("save_98.sav");
+    const auto failedHandle = open(failed);
+    require(write(failedHandle) == 1, "failed-write fixture did not begin writing");
+    auto& failing = p.state().files.at(failedHandle);
+    require(std::fclose(failing.stream) == 0, "failed-write fixture stream did not close");
+    failing.stream = std::fopen(failing.path.c_str(), "rb");
+    require(failing.stream && write(failedHandle) == 0 && close(failedHandle) == 1, "failed-write fixture did not fail on write");
+    remove(failed);
+
+    const auto unflushed = p.put_string("save_96.sav");
+    const auto unflushedHandle = open(unflushed);
+    auto& buffered = p.state().files.at(unflushedHandle);
+    require(write(unflushedHandle) == 1 && std::fclose(buffered.stream) == 0, "flush fixture did not begin writing");
+    const auto readDescriptor = ::open(buffered.path.c_str(), O_RDONLY);
+    buffered.stream = readDescriptor < 0 ? nullptr : fdopen(readDescriptor, "wb");
+    std::array<char, 1024> stdioBuffer{};
+    require(buffered.stream && std::setvbuf(buffered.stream, stdioBuffer.data(), _IOFBF, stdioBuffer.size()) == 0 &&
+            std::fputc('B', buffered.stream) == 'B', "flush fixture did not buffer output on the replaced read-only descriptor");
+    require(close(unflushedHandle) == 0 && p.last_error == 6, "failed publication flush did not preserve CloseHandle error");
+    remove(unflushed);
+
+    const auto unclosed = p.put_string("save_99.sav");
+    const auto unclosedHandle = open(unclosed);
+    require(write(unclosedHandle) == 1 && ::close(fileno(p.state().files.at(unclosedHandle).stream)) == 0 &&
+            close(unclosedHandle) == 0, "failed-close fixture did not fail on close");
+    remove(unclosed);
+}
 }
 
 int main(int argc, char** argv) {
@@ -246,6 +306,9 @@ int main(int argc, char** argv) {
         p.state().mutable_files = compat::save_files(compat::local_files(options.data_root), false,
             wa2::aot::traced_save_read_scope(p), wa2::aot::save_index_read_ahead(p),
             wa2::aot::save_list_metadata_read(p), wa2::aot::save_page_preview_read_ahead(p));
+        if (wa2::web::observes_game_saves()) p.state().prepare_mutable_file_close = [root = options.data_root](const auto& path) {
+            return wa2::web::capture_game_save(root, path);
+        };
         const auto image = wa2::aot::initial_image();
         attachScript(p, image);
         runtime.load(image);
@@ -272,11 +335,13 @@ int main(int argc, char** argv) {
             setting(p,"D3D.ini","width",1280,false);
         }
         if (phase == "write") {
+            writeSlot(p, 17, 13);
             writeSlot(p, 17, 41);
             writeSlot(p, 0xffffffffu, 29);
             setting(p,"System.ini","se_vol",37,true);
             setting(p,"System.ini","bgm_vol",52,true);
             setting(p,"D3D.ini","width",1280,true);
+            checkSavePublication(p);
         } else if (phase == "update") {
             writeSlot(p, 17, 83);
             setting(p,"System.ini","bgm_vol",21,true);

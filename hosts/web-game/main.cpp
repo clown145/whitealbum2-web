@@ -45,9 +45,13 @@ int main(int argc, char** argv) {
         startup.files = wa2::platform::compat::local_files(startup.options.data_root);
         wa2::web::StoryPosition story;
         wr::Process* live_process = nullptr;
-        startup.mount_resources = [&live_process, &story](wr::Process& process) {
+        const bool observe_saves = wa2::web::observes_game_saves();
+        startup.mount_resources = [&live_process, &story, observe_saves](wr::Process& process) {
             auto mount = wa2::platform::compat::local_resource_mount("/wa2");
             wa2::platform::compat::install_resource_mount(process, std::move(mount));
+            if (observe_saves) process.state().prepare_mutable_file_close = [root = process.options.data_root](const auto& path) {
+                return wa2::web::capture_game_save(root, path);
+            };
             // Shutdown hooks run in reverse order. Disarm these diagnostics
             // before the media graph restores a frame while releasing its GL view.
             process.state().shutdown.push_back([&live_process, &story] { live_process = nullptr; story.invalidate(); });

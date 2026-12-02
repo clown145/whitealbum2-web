@@ -100,7 +100,7 @@ async function repository(db, owner) {
 
 async function clearHistory(db, owner) {
   await db.batch([
-    db.prepare(`DELETE FROM cloud_save_commits WHERE owner = ? AND id <> (
+    db.prepare(`DELETE FROM cloud_save_commits WHERE owner = ? AND id IS NOT (
       SELECT commit_id FROM cloud_save_heads WHERE owner = ?
     )`).bind(owner, owner),
     db.prepare(`UPDATE cloud_save_blobs AS b SET status = 'deleting', expires_at = ?
@@ -233,9 +233,10 @@ async function readManifest(request) {
   let value;
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); }
   catch { reject(400, 'invalid-manifest'); }
-  const { baseId, entries, requestId } = value ?? {};
+  const { baseId, entries, requestId, historyOnly = false } = value ?? {};
   if (baseId !== null && !(typeof baseId === 'string' && validId.test(baseId))) reject(400, 'invalid-manifest');
   if (requestId !== undefined && !(typeof requestId === 'string' && validId.test(requestId))) reject(400, 'invalid-manifest');
+  if (typeof historyOnly !== 'boolean') reject(400, 'invalid-manifest');
   if (!Array.isArray(entries) || entries.length > maxSlots) reject(400, 'invalid-manifest');
 
   const seen = new Set();
@@ -252,22 +253,25 @@ async function readManifest(request) {
     return { path, hash, size };
   });
   normalized.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
-  return { baseId, requestId, manifest: JSON.stringify(normalized), count: normalized.length };
+  return { baseId, requestId, historyOnly, manifest: JSON.stringify(normalized), count: normalized.length };
 }
 
 const commitCount = 'SELECT COUNT(*) FROM cloud_save_commits WHERE owner = ?';
 
 async function commit(db, owner, request) {
-  const { baseId, requestId, manifest, count } = await readManifest(request);
+  const { baseId, requestId, historyOnly, manifest, count } = await readManifest(request);
   // Only the attempt that inserts a commit may publish its references or HEAD.
-  const attemptId = crypto.randomUUID();
-  const id = requestId ?? attemptId;
+  // The prefix distinguishes a replay's requested disposition without a schema change.
+  const token = crypto.randomUUID();
+  const attemptId = historyOnly ? 'archive:' + token : token;
+  const id = requestId ?? token;
+  const archive = Number(historyOnly);
   const sql = (query, ...args) => db.prepare(query).bind(...args);
-  const [, , , , heads, usage, history, duplicate] = await db.batch([
+  const [, , , , heads, usage, history, matches] = await db.batch([
     sql(`INSERT INTO cloud_save_commits (owner, id, attempt_id, parent_id, created_at, position, entry_count, manifest)
       SELECT ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM cloud_save_commits WHERE owner = ?), ?, ?
       WHERE (SELECT commit_id FROM cloud_save_heads WHERE owner = ?) IS ?
-      AND NOT EXISTS (${selectHead} AND c.manifest = ?)
+      AND (? = 1 OR NOT EXISTS (${selectHead} AND c.manifest = ?))
       AND NOT EXISTS (SELECT 1 FROM cloud_save_commits WHERE owner = ? AND id = ?)
       AND (${commitCount}) < ?
       AND NOT EXISTS (
@@ -276,7 +280,7 @@ async function commit(db, owner, request) {
           AND b.hash = json_extract(e.value, '$.hash') AND b.size = json_extract(e.value, '$.size')
           AND (b.kinds & CASE WHEN substr(json_extract(e.value, '$.path'), -8) = '/Sys.sav' THEN 2 ELSE 1 END) > 0
         )
-      )`, owner, id, attemptId, baseId, Date.now(), owner, count, manifest, owner, baseId, owner, manifest, owner, id,
+      )`, owner, id, attemptId, baseId, Date.now(), owner, count, manifest, owner, baseId, archive, owner, manifest, owner, id,
       owner, maxCommits, manifest, owner),
     sql(`INSERT INTO cloud_save_commit_blobs (owner, commit_id, hash)
       SELECT DISTINCT c.owner, c.id, json_extract(e.value, '$.hash')
@@ -286,19 +290,27 @@ async function commit(db, owner, request) {
       WHERE c.owner = ? AND c.id = ? AND c.attempt_id = ?
     )`, owner, owner, id, attemptId),
     sql(`INSERT INTO cloud_save_heads (owner, commit_id)
-      SELECT owner, id FROM cloud_save_commits WHERE owner = ? AND id = ? AND attempt_id = ?
-      ON CONFLICT (owner) DO UPDATE SET commit_id = excluded.commit_id`, owner, id, attemptId),
+      SELECT owner, id FROM cloud_save_commits WHERE owner = ? AND id = ? AND attempt_id = ? AND ? = 0
+      ON CONFLICT (owner) DO UPDATE SET commit_id = excluded.commit_id`, owner, id, attemptId, archive),
     sql(selectHead, owner),
     sql(selectUsed, owner),
     sql(`SELECT (${commitCount}) AS count`, owner),
-    sql('SELECT 1 FROM cloud_save_commits WHERE owner = ? AND id = ? AND attempt_id <> ?', owner, id, attemptId),
+    sql('SELECT id, attempt_id, parent_id, manifest FROM cloud_save_commits WHERE owner = ? AND id = ?', owner, id),
   ]);
   const current = heads.results[0];
   const used = usage.results[0].used;
+  const stored = matches.results[0];
+  const isArchive = stored?.attempt_id.startsWith('archive:');
+  const result = { head: head(current), used, limit: accountLimit };
+  if (historyOnly && isArchive && stored.parent_id === baseId && stored.manifest === manifest) {
+    return json({ ...result, archived: head(stored) });
+  }
   // An identical publication is also success when an earlier response was
   // lost or another device published the same bytes.
-  if (current?.manifest === manifest) return json({ head: head(current), used, limit: accountLimit });
-  if (duplicate.results.length) reject(409, 'request-id-used');
+  if (!historyOnly && !isArchive && (!stored || stored.manifest === manifest) && current?.manifest === manifest) {
+    return json(result);
+  }
+  if (stored) reject(409, 'request-id-used');
   if ((current?.id ?? null) !== baseId) reject(409, 'head-changed');
   if (history.results[0].count >= maxCommits) reject(409, 'history-limit');
   reject(400, 'missing-blob');

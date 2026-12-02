@@ -100,8 +100,8 @@ async function upload(call, fixture, options) {
   return call('/blobs/' + fixture.entry.hash, { method: 'PUT', body: fixture.bytes, savePath: fixture.entry.path, ...options });
 }
 
-async function post(call, baseId, entries, { requestId, ...options } = {}) {
-  return call('/commits', { method: 'POST', body: JSON.stringify({ baseId, entries, requestId }), ...options });
+async function post(call, baseId, entries, { requestId, historyOnly, ...options } = {}) {
+  return call('/commits', { method: 'POST', body: JSON.stringify({ baseId, entries, requestId, historyOnly }), ...options });
 }
 
 async function wantedError(response, status, error) {
@@ -170,6 +170,61 @@ test('a client request ID identifies its published commit after HEAD advances an
   assert.deepEqual(await (await call('/commits/' + requestId)).json(), first.head);
   await wantedError(await post(call, next.head.id, [one.entry], { requestId }), 409, 'request-id-used');
   assert.deepEqual((await (await call('/repository')).json()).head, next.head);
+});
+
+test('history-only commits keep private blobs reachable without changing HEAD and support exact replay', async (t) => {
+  const { call, database, env, objects } = setup(t);
+  const one = await item(slot, manual(1)), two = await item(slot, manual(2));
+  await Promise.all([upload(call, one), upload(call, two)]);
+  const initial = await (await post(call, null, [one.entry])).json();
+  const requestId = crypto.randomUUID();
+  const archive = { requestId, historyOnly: true };
+  await wantedError(await post(call, null, [two.entry], archive), 409, 'head-changed');
+  await wantedError(await post(call, initial.head.id, [two.entry], { historyOnly: 'true' }), 400, 'invalid-manifest');
+  await wantedError(await post(call, null, [two.entry], { ...archive, owner: 'beta' }), 400, 'missing-blob');
+  const saved = await (await post(call, initial.head.id, [two.entry], archive)).json();
+  assert.deepEqual(saved.head, initial.head);
+  assert.deepEqual(saved.archived, { id: requestId, entries: [two.entry] });
+  assert.deepEqual(await (await call('/commits/' + requestId)).json(), saved.archived);
+  await wantedError(await call('/commits/' + requestId, { owner: 'beta' }), 404, 'not-found');
+  assert.equal(database.prepare('SELECT expires_at FROM cloud_save_blobs WHERE owner = ? AND hash = ?')
+    .get('alpha', two.entry.hash).expires_at, 0);
+  await cleanupCloudRepository(env);
+  assert.equal((await call('/blobs/' + two.entry.hash)).status, 200);
+
+  const unchanged = { historyOnly: true, requestId: crypto.randomUUID() };
+  const same = await (await post(call, initial.head.id, [one.entry], unchanged)).json();
+  assert.deepEqual(same.archived, { id: unchanged.requestId, entries: [one.entry] });
+  const published = await (await post(call, initial.head.id, [], { historyOnly: false })).json();
+  const replay = await (await post(call, initial.head.id, [two.entry], archive)).json();
+  assert.deepEqual(replay.archived, saved.archived);
+  assert.deepEqual(replay.head, published.head);
+  await wantedError(await post(call, initial.head.id, [one.entry], archive), 409, 'request-id-used');
+  await wantedError(await post(call, published.head.id, [two.entry], { requestId }), 409, 'request-id-used');
+
+  const history = await (await call('/history')).json();
+  assert.deepEqual(history.commits.map(({ id, parentId }) => ({ id, parentId })), [
+    { id: published.head.id, parentId: initial.head.id }, { id: unchanged.requestId, parentId: initial.head.id },
+    { id: requestId, parentId: initial.head.id }, { id: initial.head.id, parentId: null },
+  ]);
+  const pruned = await (await call('/history', { method: 'DELETE' })).json();
+  assert.equal(pruned.head.id, published.head.id);
+  assert.equal(pruned.used, 0);
+  assert.equal(objects.size, 0);
+});
+
+test('history-only commits under an empty HEAD can be pruned', async (t) => {
+  const { call, objects } = setup(t);
+  const one = await item(slot, manual(1));
+  assert.equal((await upload(call, one)).status, 204);
+  const result = await (await post(call, null, [one.entry], { historyOnly: true })).json();
+  assert.equal(result.head, null);
+  assert.deepEqual(result.archived.entries, [one.entry]);
+  const pruned = await (await call('/history', { method: 'DELETE' })).json();
+  assert.equal(pruned.head, null);
+  assert.equal(pruned.used, 0);
+  await wantedError(await call('/commits/' + result.archived.id), 404, 'not-found');
+  assert.equal(objects.size, 0);
 });
 
 test('quota includes simultaneous staged uploads and releases an expired or deleted reservation only after storage deletion', async (t) => {

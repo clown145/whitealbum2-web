@@ -37,10 +37,10 @@ try {
                 else pcSlotCount = await checkPcSaveExchange(page, resolve(pcSamples), profile);
                 continue;
             }
-            const {story, previews} = await page.evaluate(async phase => {
+            const {story, previews, publications} = await page.evaluate(async phase => {
                 const factory = (await import('/game-saves-check.mjs')).default;
-                const story = [];
-                let previews;
+                const story = [], completedSaves = [];
+                let previews, capture = true;
                 await new Promise((ok, fail) => {
                     const timer = setTimeout(() => fail(new Error('AOT save check timed out in ' + phase)), 60000);
                     let passed = false;
@@ -54,6 +54,9 @@ try {
                                 image?.buffer instanceof ArrayBuffer, image ? image[24] : null, pos.skin]);
                         },
                         wa2StoryEventCount() { return story.length; },
+                        wa2CloudCaptureEnabled() { return capture; },
+                        wa2EnableTestCapture(enable) { capture = enable; },
+                        wa2SavePublished(path, bytes) { completedSaves.push({path, bytes}); },
                         wa2PcPreviewed(count) { previews = count; },
                         wa2ReadRange() { throw new Error('Unexpected resource read'); },
                         wa2SaveTest(problem) { if (problem) fail(new Error(problem)); else passed = true; },
@@ -61,7 +64,13 @@ try {
                         onAbort(reason) { clearTimeout(timer); fail(new Error(String(reason))); }
                     }).catch(fail);
                 });
-                return {story, previews};
+                const publications = [];
+                for (const {path, bytes} of completedSaves) {
+                    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+                    const sha = Array.from(digest, n => n.toString(16).padStart(2,'0')).join('');
+                    publications.push({path, size:bytes.length, sha, copied:bytes.buffer instanceof ArrayBuffer});
+                }
+                return {story, previews, publications};
             }, phase);
             if (phase === 'pc-preview') {
                 assert.equal(previews, pcSlotCount);
@@ -79,7 +88,7 @@ try {
                 console.log(JSON.stringify({phase, storyUpdates: 6, sourceScriptBytes: 36,
                     duplicateFrames: 0, invalidated: true, shutdownReset: true}));
             }
-            const files = await page.evaluate(async () => {
+            const {system, ...files} = await page.evaluate(async () => {
                 const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('wa2-main');
                 let bank = root;
                 for (const name of ['Documents', 'Leaf', 'WHITE ALBUM2']) bank = await bank.getDirectoryHandle(name);
@@ -89,9 +98,32 @@ try {
                     const sha = await crypto.subtle.digest('SHA-256', bytes);
                     return { size: bytes.byteLength, sha: Array.from(new Uint8Array(sha), n => n.toString(16).padStart(2,'0')).join('') };
                 };
-                return { slot: await read(bank, 'save_17.sav'), quick: await read(bank, 'save_Q.sav'),
+                const system = await read(bank, 'Sys.sav').catch(error => {
+                    if (error.name === 'NotFoundError') return null;
+                    throw error;
+                });
+                return { system, slot: await read(bank, 'save_17.sav'), quick: await read(bank, 'save_Q.sav'),
                     systemIni: await read(root, 'system.ini'), d3dIni: await read(root, 'd3d.ini') };
             });
+            const bank = 'Documents/Leaf/WHITE ALBUM2/';
+            const summary = ({size, sha}) => ({size, sha});
+            assert(publications.every(item => item.copied));
+            if (phase === 'write') {
+                assert.deepEqual(publications.map(item => item.path), ['save_17.sav','save_17.sav','save_Q.sav','Sys.sav'].map(name => bank + name));
+                assert.notEqual(publications[0].sha, publications[1].sha);
+                assert.deepEqual(summary(publications[1]), files.slot);
+                assert.deepEqual(summary(publications[2]), files.quick);
+                assert.equal(publications[3].size, 0x80000);
+            } else {
+                // Loading slots also writes original global progress. The
+                // read-only preview/file operations do not publish a slot.
+                const slots = publications.filter(item => item.path !== bank + 'Sys.sav');
+                assert.deepEqual(slots.map(item => item.path), phase === 'update' ? [bank + 'save_17.sav'] : []);
+                if (slots.length) assert.deepEqual(summary(slots[0]), files.slot);
+                const systemWrites = publications.filter(item => item.path === bank + 'Sys.sav');
+                assert(systemWrites.length >= 1);
+                assert.deepEqual(summary(systemWrites.at(-1)), system);
+            }
             snapshots.push(files);
             console.log('AOT save check', phase, files.slot.size, files.quick.size);
         } finally { await context.close(); }

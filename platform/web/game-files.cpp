@@ -5,16 +5,19 @@
 #include <emscripten/threading.h>
 #include <emscripten/wasmfs.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <climits>
 #include <fcntl.h>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wa2::web {
 namespace {
@@ -144,6 +147,57 @@ void add_entry(ManifestEntry& root, std::string_view path, int index, off_t size
     }
 }
 
+std::string cloud_save_path(const std::filesystem::path& root, const std::filesystem::path& path) {
+    auto relative = path.lexically_relative(root).generic_string();
+    for (auto& byte : relative) if (byte >= 'A' && byte <= 'Z') byte = char(byte + ('a' - 'A'));
+    constexpr std::string_view prefix = "documents/leaf/";
+    const auto separator = relative.rfind('/');
+    if (!relative.starts_with(prefix) || separator < prefix.size()) return {};
+    const std::string_view name(relative);
+    const auto directory = name.substr(prefix.size(), separator - prefix.size());
+    std::string canonical = "Documents/Leaf/WHITE ALBUM2";
+    if (directory == "white album2 -introductory chapter-") canonical += " -introductory chapter-";
+    else if (directory == "white album2 -closing chapter-") canonical += " -closing chapter-";
+    else if (directory != "white album2") return {};
+    const auto filename = name.substr(separator + 1);
+    if (filename == "sys.sav") return canonical + "/Sys.sav";
+    if (filename == "save_q.sav") return canonical + "/save_Q.sav";
+    if (filename.size() != 11 || !filename.starts_with("save_") || !filename.ends_with(".sav") ||
+        filename[5] < '0' || filename[5] > '9' || filename[6] < '0' || filename[6] > '9') return {};
+    canonical += '/';
+    canonical += filename;
+    return canonical;
+}
+
+bool complete_save_file(std::ifstream& stream, std::string_view path, std::size_t size) {
+    if (path.ends_with("/Sys.sav")) {
+        constexpr std::size_t read_history = 0x80000, galleries = 2 * 1000000, flags = 0x1000;
+        return size == read_history || size == read_history + galleries || size == read_history + galleries + flags;
+    }
+
+    // Main writes a manual/quick save through three successive writable
+    // handles. The final globals record distinguishes the complete snapshot
+    // from the earlier scene-only and VM-only closes.
+    std::array<unsigned char, 12> header{};
+    const auto read = [&](std::size_t offset, std::size_t length) {
+        return stream.seekg(static_cast<std::streamoff>(offset)) &&
+            stream.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(length));
+    };
+    const auto word = [&](std::size_t offset) {
+        return std::uint32_t(header[offset]) | (std::uint32_t(header[offset + 1]) << 8) |
+            (std::uint32_t(header[offset + 2]) << 16) | (std::uint32_t(header[offset + 3]) << 24);
+    };
+    if (!read(0, 4)) return false;
+    const auto version = word(0);
+    const std::size_t script = version == 1 ? 0x140d4 : 0x134d4;
+    if ((version != 1 && version != 2) || size < script + 20 || !read(script, 12)) return false;
+    const auto last_frame = word(4);
+    const auto vm_size = word(8);
+    const auto globals = script + vm_size;
+    return word(0) == 0x30302e31 && last_frame < 5 && vm_size == 12 + (last_frame + 1) * 0xd190 &&
+        globals + 8 <= size && read(globals, 8) && word(0) == size - globals && word(4) <= 1024;
+}
+
 } // namespace
 
 void mount_game_files() {
@@ -167,5 +221,39 @@ void mount_game_files() {
     auto* opfs = wasmfs_create_opfs_backend();
     if (!opfs || wasmfs_create_directory("/saves", 0700, opfs) != 0)
         throw std::runtime_error("Could not mount persistent game storage");
+}
+
+bool observes_game_saves() {
+    return MAIN_THREAD_EM_ASM_INT({ return typeof Module['wa2SavePublished'] === 'function'; });
+}
+
+std::function<void()> capture_game_save(const std::filesystem::path& root, const std::filesystem::path& path) {
+    auto canonical = cloud_save_path(root, path);
+    if (canonical.empty()) return {};
+    if (!MAIN_THREAD_EM_ASM_INT({
+        try { return +(Module['wa2CloudCaptureEnabled']?.() ?? true); }
+        catch (error) { console.error('WA2 save publication unavailable', error); return 0; }
+    })) return {};
+    // The writer still owns the OPFS access handle. WasmFS shares it with this
+    // temporary read descriptor, preventing another tab from replacing bytes.
+    constexpr auto max_size = 64 * 1024 * 1024;
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = stream.tellg();
+    if (size <= 0 || size > max_size || !complete_save_file(stream, canonical, static_cast<std::size_t>(size))) return {};
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    if (!stream.seekg(0) || !stream.read(reinterpret_cast<char*>(bytes.data()), size)) return {};
+    stream.close();
+    if (stream.fail()) return {};
+    return [canonical = std::move(canonical), bytes = std::move(bytes)] {
+        MAIN_THREAD_EM_ASM({
+            try {
+                const path = UTF8ToString($0);
+                const bytes = new Uint8Array(wasmMemory.buffer, $1 >>> 0, $2).slice();
+                Module['wa2SavePublished']?.(path, bytes);
+            } catch (error) {
+                console.error('WA2 save publication failed', error);
+            }
+        }, canonical.c_str(), bytes.data(), bytes.size());
+    };
 }
 }

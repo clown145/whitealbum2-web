@@ -61,7 +61,7 @@ foreach(asset IN LISTS app_assets)
     string(APPEND site_rules "\n!${asset}")
 endforeach()
 file(CONFIGURE OUTPUT "${site}/.assetsignore" CONTENT "${site_rules}\n" @ONLY)
-foreach(asset IN ITEMS game.mjs game.css launcher-text.mjs language-picker.mjs save-manager.mjs cloud-save-client.mjs cloud-save-ui.mjs cloud-save-text.mjs winter-studio.webp
+foreach(asset IN ITEMS game.mjs game.css launcher-text.mjs language-picker.mjs save-manager.mjs cloud-save-client.mjs cloud-save-ui.mjs cloud-save-text.mjs cloud-save-auto.mjs cloud-save-queue.mjs winter-studio.webp
         ${app_assets})
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()

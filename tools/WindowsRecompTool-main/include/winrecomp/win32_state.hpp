@@ -17,7 +17,10 @@ struct Win32State {
     struct HeapBlock {U32 size{},capacity{},pool{};};
     struct HeapPool {U32 live{},largest{};std::map<U32,U32> free;};
     struct Heap {U32 maximum{};std::map<U32,HeapBlock> blocks;std::map<U32,HeapPool> pools;std::uint64_t requested_bytes{};U32 idle_pool{};};
-    struct File { std::FILE* stream{};bool owned{},read{},write{};U32 type{1};std::filesystem::path path;U32 share{7}; };
+    struct File {
+        std::FILE* stream{};bool owned{},read{},write{};U32 type{1};std::filesystem::path path;U32 share{7};
+        bool observe_write{},written{},write_failed{};
+    };
     struct Find {
         std::uintptr_t native{};std::function<void()> close;
         std::vector<std::filesystem::path> entries;std::size_t next{};
@@ -37,6 +40,9 @@ struct Win32State {
     std::shared_ptr<ReadOnlyFiles> read_only_files;
     std::function<std::string(std::string_view)> path_to_utf8;
     std::shared_ptr<MutableFiles> mutable_files;
+    // The host may capture a changed file while its writer still owns the
+    // resolved mount path. Deliver the returned notification only after close.
+    std::function<std::function<void()>(const std::filesystem::path&)> prepare_mutable_file_close;
     std::map<U32,U32> tls;
     std::set<U32> tls_used;
     std::map<std::string,std::string> environment;

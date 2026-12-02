@@ -1,4 +1,5 @@
 import { installSaveManager } from './save-manager.mjs';
+import { createAutomaticCloudSync } from './cloud-save-auto.mjs';
 import { availableGameLanguages, gameLanguageManifest } from './game-language.mjs';
 import { savedLanguage, setPageLanguage } from './launcher-text.mjs';
 import { installLanguagePicker } from './language-picker.mjs';
@@ -76,7 +77,9 @@ const language = byId('language');
 const startButton = byId('start-game');
 let catalog, checkingCatalog = false;
 let copy = setPageLanguage(savedLanguage());
-installSaveManager(() => copy);
+const cloudAuto = createAutomaticCloudSync();
+installSaveManager(() => copy, cloudAuto);
+cloudAuto.start();
 let buttonLabel = 'loading';
 function setButtonLabel(key) {
     buttonLabel = key;
@@ -267,6 +270,7 @@ launcher.addEventListener('submit', async event => {
     if (!catalog) return checkCatalog();
     if (starting) return;
     starting = true;
+    cloudAuto.gameStarting();
     languagePicker.close();
     const tag = language.value;
     byId('settings').disabled = true;
@@ -314,6 +318,7 @@ launcher.addEventListener('submit', async event => {
         if (sessionEnded) return;
         let release;
         try {
+            await cloudAuto.waitForLocalWork();
             release = await acquireGameSaveLock(() => hasPendingSaveImport(root), () => recoverSaveImport(root));
         } catch (error) {
             const message = error.name === 'NotSupportedError' ? copy.saveRecoveryError :
@@ -329,7 +334,7 @@ launcher.addEventListener('submit', async event => {
         // onExit follows pthread termination. A factory abort can leave workers
         // with live OPFS handles; the reload button retires that document and
         // the browser releases its Web Lock along with it.
-        if (!enteredFactory || runtimeExited) releaseSaveLock?.();
+        const storageReleased = (!enteredFactory || runtimeExited) ? releaseSaveLock?.() : undefined;
         if (sessionEnded) return;
         sessionEnded = true;
         sessionEvents.abort();
@@ -349,7 +354,7 @@ launcher.addEventListener('submit', async event => {
             // EXIT_RUNTIME has finished native destructors and save closes.
             // Unload the retired Wasm workers and canvas before the next launch.
             byId('settings').disabled = true;
-            void audioClosed.then(() => location.reload());
+            void Promise.allSettled([audioClosed,storageReleased,cloudAuto.normalExit()]).then(() => location.reload());
             return;
         }
         if (enteredFactory) {
@@ -359,6 +364,7 @@ launcher.addEventListener('submit', async event => {
             setButtonLabel('back');
         } else {
             starting = false;
+            cloudAuto.gameStartFailed();
             setButtonLabel('retry');
         }
         byId('start-game').focus({ preventScroll: true });
@@ -445,6 +451,8 @@ launcher.addEventListener('submit', async event => {
             canvas, wa2Audio: output,
             arguments: ['--language', tag],
             wa2Widgets: widgets, wa2Files: files.map(({ path, size }) => ({ path, size })),
+            wa2CloudCaptureEnabled: () => cloudAuto.capturesEnabled(),
+            wa2SavePublished: (path, bytes) => { void cloudAuto.publish(path,bytes); },
             wa2StoryPosition: prefetch ? position => prefetch.position(position) : undefined,
             wa2ReadRange(index, offset, length) {
                 if (!Number.isSafeInteger(index) || !files[index]) throw new Error(copy.unknownFile);

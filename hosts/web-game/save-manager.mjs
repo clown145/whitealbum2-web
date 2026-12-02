@@ -8,7 +8,7 @@ const errorText = new Map([
     ['NotSupportedError', 'transferUnavailable'], ['QuotaExceededError', 'storageFull']
 ]);
 
-export function installSaveManager(getText) {
+export function installSaveManager(getText, cloudAuto) {
     const byId = id => document.getElementById(id);
     const open = byId('manage-saves'), dialog = byId('save-manager'), close = byId('close-saves');
     const actions = byId('save-actions'), review = byId('save-review'), feedback = byId('save-feedback');
@@ -17,7 +17,7 @@ export function installSaveManager(getText) {
     const link = byId('backup-link'), dropzone = byId('save-dropzone');
     let release, transfer, root, plan, working = false;
     let dragDepth = 0;
-    const cloud = installCloudSaveUI(() => root, perform);
+    const cloud = installCloudSaveUI(() => root, perform, cloudAuto);
 
     function clearDrag() {
         dragDepth = 0;
@@ -96,8 +96,9 @@ export function installSaveManager(getText) {
         clearReview();
         clearDownload();
         root = undefined;
-        release?.();
+        const released = release?.();
         release = undefined;
+        if (cloudAuto) void Promise.resolve(released).then(() => cloudAuto.managerClosed()).catch(() => {});
         // The close event can arrive after the player has focused another launcher control.
         const active = document.activeElement;
         if (!open.matches(':disabled') && (active === document.body || dialog.contains(active))) {
@@ -160,10 +161,12 @@ export function installSaveManager(getText) {
         if (!plan || !root) return;
         void perform(async () => {
             const count = plan.paths.length;
+            const imported = plan.paths;
             report('writingSaves');
             await plan.apply();
             clearReview();
             report('importedSaves', count);
+            if (cloudAuto) await cloudAuto.imported(root, imported).catch(() => {});
         }).then(() => choose.focus());
     });
     download.addEventListener('click', () => {

@@ -12,7 +12,7 @@ const errorLabels = {
 const authSteps = { 'signed-out':'login', setup:'setup', reset:'reset' };
 const pathLabel = path => path.replace(/^Documents\/Leaf\//, '');
 
-export function installCloudSaveUI(getRoot, perform) {
+export function installCloudSaveUI(getRoot, perform, cloudAuto) {
     const get = id => document.getElementById('cloud-' + id);
     const panel = get('panel');
     if (!panel) return { open() {}, close() {}, busy() {} };
@@ -20,9 +20,29 @@ export function installCloudSaveUI(getRoot, perform) {
     const feedback = get('feedback'), accountPanel = get('account'), review = get('review'), apply = get('apply');
     const historyButton = get('history'), versions = get('versions'), versionList = get('version-list');
     const changes = get('changes'), meter = get('meter'), usage = get('usage');
+    const autoToggle = get('auto-enabled'), autoStatus = get('auto-status');
     const text = cloudSaveText;
     let account, repository, plan, generation = 0, blocked = false;
     let choices = new Map();
+    let latestAutomatic;
+
+    function setAutomaticState(state = latestAutomatic) {
+        latestAutomatic = state;
+        if (!state || !autoToggle?.checked || account?.state !== 'ready' || state.owner !== account.userId) {
+            if (autoStatus) autoStatus.hidden = true;
+            return;
+        }
+        if (state.repository) quota(state.repository);
+        const labels = {uploading:'autoUploading', pending:'autoPending', review:'autoReview', full:'limit', storage:'autoStorage'};
+        const key = labels[state.phase];
+        autoStatus.hidden = !key;
+        autoStatus.textContent = key ? text()[key].replace('{count}', String(state.pending)) : '';
+    }
+    cloudAuto?.observe(setAutomaticState);
+    autoToggle?.addEventListener('change', () => {
+        if (account?.state === 'ready') cloudAuto?.setEnabled(account.userId,autoToggle.checked);
+        setAutomaticState();
+    });
 
     function report(key, error = false) {
         feedback.textContent = key ? text()[key] : '';
@@ -66,6 +86,12 @@ export function installCloudSaveUI(getRoot, perform) {
 
     function showAccount(session, focus = false) {
         account = session;
+        cloudAuto?.account(session);
+        if (autoToggle) {
+            get('auto-control').hidden = !cloudAuto;
+            autoToggle.checked = !!cloudAuto && session.state === 'ready' && cloudAuto.enabled(session.userId);
+            setAutomaticState();
+        }
         form.reset();
         clearHistory();
         clearPlan();
@@ -108,7 +134,8 @@ export function installCloudSaveUI(getRoot, perform) {
         void perform(async () => {
             report('busy');
             try {
-                await action();
+                if (cloudAuto) await cloudAuto.exclusive(action);
+                else await action();
                 if (feedback.textContent === text().busy) report('');
             } catch (error) {
                 if (errorKey(error) === 'session') {
@@ -231,14 +258,28 @@ export function installCloudSaveUI(getRoot, perform) {
     }
 
     async function sync(candidate) {
+        if (cloudAuto && candidate.restore) await cloudAuto.requireEmptyQueue(account.userId);
+        if (cloudAuto) await cloudAuto.archiveForManual(getRoot(),account.userId,candidate);
         quota(await finishCloudSync(getRoot(), account.userId, candidate, choices));
+        if (cloudAuto) await cloudAuto.manualFinished(account.userId,candidate.deferred);
         clearPlan();
         report(candidate.restore ? 'restored' : 'synced');
     }
 
     get('sync').addEventListener('click', () => run(async () => {
+        const deferred = await cloudAuto?.flushForManual(getRoot(),account.userId);
         await refreshRepository();
         const candidate = await prepareCloudSync(getRoot(), account.userId, repository);
+        candidate.deferred = deferred;
+        const reviewing = new Set(candidate.conflicts.map(item => item.path));
+        for (const {path} of deferred ?? []) {
+            const local = candidate.local.get(path) ?? null;
+            const remote = candidate.remote.get(path) ?? null;
+            if (reviewing.has(path) || local?.hash === remote?.hash) continue;
+            reviewing.add(path);
+            candidate.merged.delete(path);
+            candidate.conflicts.push({path,local,remote});
+        }
         if (candidate.confirm || candidate.conflicts.length) displayPlan(candidate);
         else await sync(candidate);
     }));
@@ -249,7 +290,7 @@ export function installCloudSaveUI(getRoot, perform) {
         const {commits} = await cloudRequest('/history', withAccount());
         versionList.replaceChildren();
         const copy = text();
-        get('prune').hidden = commits.length < 2;
+        get('prune').hidden = commits.length <= (repository.head ? 1 : 0);
         const date = new Intl.DateTimeFormat(document.documentElement.lang, {dateStyle:'medium',timeStyle:'short'});
         for (const version of commits) {
             const item = document.createElement('li'), name = document.createElement('span');
@@ -266,6 +307,7 @@ export function installCloudSaveUI(getRoot, perform) {
                 button.className = 'frost-control';
                 button.textContent = copy.restore;
                 button.addEventListener('click', () => run(async () => {
+                    await cloudAuto?.requireEmptyQueue(account.userId);
                     await refreshRepository();
                     const restored = await cloudRequest('/commits/' + version.id, withAccount());
                     displayPlan(await prepareCloudRestore(getRoot(), account.userId, repository, restored));
@@ -294,6 +336,7 @@ export function installCloudSaveUI(getRoot, perform) {
             await refreshRepository();
             await showHistory();
             report('cleared');
+            if (cloudAuto) await cloudAuto.manualFinished(account.userId);
         });
     });
     return {open, close, busy};
