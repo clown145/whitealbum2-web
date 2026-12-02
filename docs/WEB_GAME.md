@@ -2,6 +2,8 @@
 
 浏览器版 `wa2-game` 运行 WHITE ALBUM2 本篇（Main），与 Windows、Android 宿主使用同一套共享 AOT 游戏代码。Special Contents 使用自己的程序入口，当前浏览器版尚未接入。
 
+[打开在线演示](https://wa2.kisaki.love/)
+
 ## 本机运行
 
 按[构建说明](WEB_BUILD.md)准备浏览器站点。将完整的本篇资源副本放在单独目录，如 `build/web-local-paks/`。保留根目录和 `IC/` 的原文件名和 PAK 布局，无需整包解压。资源与站点输出目录分开存放。

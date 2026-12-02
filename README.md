@@ -1,6 +1,6 @@
 # WHITE ALBUM2 浏览器版
 
-**简体中文** · [English](README.en.md)
+**简体中文** · [English](README.en.md) · [在线演示](https://wa2.kisaki.love/)
 
 这是 WHITE ALBUM2 **本篇**（Main）的浏览器 fork。它通过 WebAssembly 运行与上游 Windows、Android 版本共用的 AOT 游戏代码。网页按需读取你提供的原版 PAK，存档保存在当前浏览器和站点的 OPFS 中，可导入和导出 PC 存档 ZIP。自托管可选配云存档。Special Contents 的浏览器支持尚未接入。
 

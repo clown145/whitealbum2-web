@@ -1,6 +1,6 @@
 # WHITE ALBUM2 for browsers
 
-[简体中文](README.md) · **English**
+[简体中文](README.md) · **English** · [Live demo](https://wa2.kisaki.love/)
 
 This fork runs **WHITE ALBUM2 Main** in the browser. WebAssembly uses the same AOT game code as the upstream Windows and Android hosts. The browser reads your original PAK files on demand and keeps saves in the current site's private browser storage (OPFS). You can exchange save ZIPs with the PC game or enable cloud saves on your own deployment. Special Contents has no browser host yet.
 
