@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
 const apiPrefix = '/api/cloud-save/v1';
 const sessionCookie = '__Host-wa2-cloud-session';
@@ -11,9 +11,8 @@ const responseHeaders = {
     'Referrer-Policy': 'no-referrer',
 };
 const usernamePattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
-// OWASP's 32 MiB scrypt setting avoids approaching the isolate's 128 MiB limit.
-// The synchronous implementation also bounds concurrent KDF memory in an isolate.
-const scryptCost = { N: 2 ** 15, r: 8, p: 3, maxmem: 40 * 1024 * 1024 };
+const passwordIterations = 100_000;
+const passwordEncoder = new TextEncoder();
 const dummySalt = new Uint8Array(16);
 const dummyHash = new Uint8Array(32);
 
@@ -172,17 +171,27 @@ function validPassword(password) {
         && Buffer.byteLength(password) <= 256;
 }
 
-function passwordHash(password) {
-    const salt = randomBytes(16);
-    const hash = scryptSync(password, salt, 32, scryptCost);
-    return ['scrypt-v1', salt.toString('base64url'), hash.toString('base64url')].join('$');
+async function derivePassword(password, salt) {
+    const key = await crypto.subtle.importKey('raw', passwordEncoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits({
+        name: 'PBKDF2', hash: 'SHA-256', salt, iterations: passwordIterations,
+    }, key, 256));
 }
 
-function verifyPassword(password, storedHash) {
-    const [algorithm, salt, hash] = storedHash?.split('$') ?? [];
-    const known = algorithm === 'scrypt-v1' && /^[A-Za-z0-9_-]{22}$/.test(salt)
+async function passwordHash(password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const hash = await derivePassword(password, salt);
+    return ['pbkdf2', passwordIterations, Buffer.from(salt).toString('base64url'),
+        Buffer.from(hash).toString('base64url')].join('$');
+}
+
+async function verifyPassword(password, storedHash) {
+    const parts = storedHash?.split('$') ?? [];
+    const [algorithm, iterations, salt, hash] = parts;
+    const known = parts.length === 4 && algorithm === 'pbkdf2' && iterations === String(passwordIterations)
+        && /^[A-Za-z0-9_-]{22}$/.test(salt)
         && tokenPattern.test(hash);
-    const computed = scryptSync(password, known ? Buffer.from(salt, 'base64url') : dummySalt, 32, scryptCost);
+    const computed = await derivePassword(password, known ? Buffer.from(salt, 'base64url') : dummySalt);
     return timingSafeEqual(computed, known ? Buffer.from(hash, 'base64url') : dummyHash) && known;
 }
 
@@ -325,7 +334,7 @@ async function login(request, env, body) {
     const user = await db.prepare(`
         SELECT id, username, password_hash, auth_version FROM cloud_auth_users WHERE username_key = ?
     `).bind(usernameKey).first();
-    if (!verifyPassword(body.password, user?.password_hash)) return failure(401, 'invalid-credentials');
+    if (!await verifyPassword(body.password, user?.password_hash)) return failure(401, 'invalid-credentials');
     const session = await createSession(db, user, 'ready');
     if (!session) return failure(401, 'invalid-credentials');
     await revokeCookieSession(request, env);
@@ -343,7 +352,7 @@ async function setPassword(request, env, body, purpose) {
     if (typeof username !== 'string' || !usernamePattern.test(username)) return failure(400, 'invalid-username');
     const limited = await limitIP(request, env, purpose, 18) ?? await takeRateLimit(db, purpose, session.id, 6);
     if (limited) return limited;
-    const storedHash = passwordHash(body.password);
+    const storedHash = await passwordHash(body.password);
     const token = randomToken();
     const now = nowSeconds();
     const version = session.auth_version + 1;

@@ -204,7 +204,7 @@ GITHUB_OAUTH_CLIENT_SECRET=刚才生成的_Client_Secret
 CLOUD_SAVE_SESSION_SECRET=openssl_生成的_64_位十六进制字符串
 ```
 
-也可以在 Cloudflare 的 Workers & Pages → `white-album2-web` → Settings → Variables and Secrets 中，把这三项逐个添加为 Secret。使用控制台时，发布源码的命令可以省略 `--secrets-file`。本地开发使用同目录的 `.dev.vars`。账号密码校验使用带盐 scrypt，生产建议使用 Workers Paid，Free 每次调用的 CPU 上限为 10 ms。 [Workers Secrets 文档](https://developers.cloudflare.com/workers/configuration/secrets/) · [Workers CPU 限额](https://developers.cloudflare.com/workers/platform/limits/)
+也可以在 Cloudflare 的 Workers & Pages → `white-album2-web` → Settings → Variables and Secrets 中，把这三项逐个添加为 Secret。使用控制台时，发布源码的命令可以省略 `--secrets-file`。本地开发使用同目录的 `.dev.vars`。账号密码采用 Workers 原生 Web Crypto 的 PBKDF2-HMAC-SHA-256，每个密码使用独立随机盐和 100,000 轮迭代。 [Workers Secrets 文档](https://developers.cloudflare.com/workers/configuration/secrets/) · [Workers Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/)
 
 **3. 一次性准备 D1 和私有 R2。** 从项目根目录运行以下命令。Wrangler 未登录时先执行 `wrangler login`。如果同名资源已经存在，复用现有资源。R2 桶保持私有，由 Worker 绑定读写。
 

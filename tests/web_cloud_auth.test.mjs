@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, pbkdf2Sync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -136,10 +136,19 @@ test('GitHub enrolment, independent login, GitHub fallback and reset share one a
         cookie: firstSession.slice(0, -1) + (firstSession.endsWith('A') ? 'B' : 'A'),
     })).json(), { state: 'signed-out' });
     const { password_hash } = worker.sql.prepare('SELECT password_hash FROM cloud_auth_users').get();
-    assert.match(password_hash, /^scrypt-v1\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/);
+    assert.match(password_hash, /^pbkdf2\$100000\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/);
+    const [, , salt, proof] = password_hash.split('$');
+    assert.equal(proof, pbkdf2Sync(originalPassword, Buffer.from(salt, 'base64url'), 100_000, 32, 'sha256')
+        .toString('base64url'));
 
+    const derivation = t.mock.method(crypto.subtle, 'deriveBits');
+    const unknown = await call('/auth/login', { body: { username: 'unknown', password: originalPassword } });
+    assert.deepEqual(await unknown.json(), { error: 'invalid-credentials' });
     const independent = await call('/auth/login', { body: { username: 'synthetic', password: originalPassword } });
     assert.deepEqual(await independent.json(), ready);
+    const derivationCosts = derivation.mock.calls.map(({ arguments: [params, , bits] }) =>
+        [params.hash, params.iterations, params.salt.byteLength, bits]);
+    assert.deepEqual(derivationCosts, Array(2).fill(['SHA-256', 100_000, 16, 256]));
     const secondSession = getCookie(independent);
     worker.setIdentity({ id: 12345, login: 'Renamed-Synthetic' });
     const thirdSession = await github('signup');
