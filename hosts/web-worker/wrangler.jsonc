@@ -14,7 +14,7 @@
     "run_worker_first": ["/assets/*", "/api/cloud-save/v1/*"]
   },
   "d1_databases": [
-    { "binding": "CLOUD_SAVE_DB", "database_name": "white-album2-cloud-save", "migrations_dir": "migrations" }
+    { "binding": "CLOUD_SAVE_DB", "database_name": "white-album2-cloud-save", "database_id": "a0a7e6e0-f3df-4e28-9a12-c6ed5998b9a3", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [
     { "binding": "CLOUD_SAVE_BUCKET", "bucket_name": "white-album2-cloud-save" }
