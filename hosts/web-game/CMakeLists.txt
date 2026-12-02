@@ -4,6 +4,7 @@ if(NOT EMSCRIPTEN)
     message(FATAL_ERROR "Configure the browser game with emcmake cmake -S hosts/web-game -B build/web-game")
 endif()
 get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+find_program(WA2_NODE NAMES node REQUIRED)
 
 # Never generate code from a game executable during a host build. Report the
 # absent prepared inputs together, before trying a third-party configuration.
@@ -48,30 +49,17 @@ set_property(SOURCE
     DIRECTORY "${sdl}" APPEND PROPERTY COMPILE_DEFINITIONS WA2_BROWSER_WEBGL=1)
 set(WA2_SHARED_AOT_CHECKS OFF CACHE BOOL "" FORCE)
 set(WA2_AOT_DIAGNOSTICS OFF CACHE BOOL "" FORCE)
+set(WA2_COMPONENT_CHECKS OFF)
 add_subdirectory("${root}/recompiled" shared-aot EXCLUDE_FROM_ALL)
 
 set(site "${CMAKE_CURRENT_BINARY_DIR}/site")
-file(MAKE_DIRECTORY "${site}")
-configure_file("${root}/hosts/web-worker/_headers" "${site}/_headers" COPYONLY)
-set(app_assets manifest.webmanifest app-icon.svg app-icon-192.png app-icon-512.png apple-touch-icon.png)
-set(asset_rules "${root}/hosts/web-worker/.assetsignore")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${asset_rules}")
-file(READ "${asset_rules}" site_rules)
-foreach(asset IN LISTS app_assets)
-    string(APPEND site_rules "\n!${asset}")
-endforeach()
-file(CONFIGURE OUTPUT "${site}/.assetsignore" CONTENT "${site_rules}\n" @ONLY)
-foreach(asset IN ITEMS game.mjs game.css launcher-text.mjs language-picker.mjs save-manager.mjs cloud-save-client.mjs cloud-save-ui.mjs cloud-save-text.mjs cloud-save-auto.mjs cloud-save-queue.mjs winter-studio.webp
-        ${app_assets})
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${asset}" "${site}/${asset}" COPYONLY)
-endforeach()
-foreach(asset IN ITEMS save-transfer.mjs save-zip.mjs save-lock.mjs cloud-save-merge.mjs game-language.mjs widget-labels.mjs remote-pak.mjs startup-bundles.mjs bgm-read-ahead.mjs kcap-read-ahead.mjs opfs-cache.mjs story-prediction.mjs prefetch-assets.mjs story-prefetch.mjs browser-widgets.mjs game-viewport.mjs window-menu.mjs audio-device.mjs audio-processor.mjs)
-    configure_file("${root}/platform/web/${asset}" "${site}/${asset}" COPYONLY)
-endforeach()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/config/release.json")
-file(READ "${root}/config/release.json" release)
+set(stage_web_site "${root}/scripts/stage_web_site.mjs")
+add_custom_target(wa2-web-shell
+    COMMAND "${WA2_NODE}" "${stage_web_site}" shell --output "${site}"
+    VERBATIM)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/config/web-release.json")
+file(READ "${root}/config/web-release.json" release)
 string(JSON version GET "${release}" name)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/index.html" "${site}/index.html" @ONLY)
 
 # The browser enters exactly the same Main program entry and function table.
 add_executable(wa2-game main.cpp "${root}/hosts/shared/startup.cpp"
@@ -88,17 +76,36 @@ target_link_options(wa2-game PRIVATE
     -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS=1
     -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=2097152)
 set_target_properties(wa2-game PROPERTIES SUFFIX ".mjs" RUNTIME_OUTPUT_DIRECTORY "${site}")
+add_dependencies(wa2-game wa2-web-shell)
 
-# A published site includes the immutable opening packs. Keep the regular
-# game target buildable on machines that only have the prepared AOT sources.
-set(WA2_WEB_STARTUP_RESOURCES "${root}/build/web-local-paks" CACHE PATH "Verified game resource copy for the web release")
-add_custom_target(wa2-web-release
-    COMMAND python3 "${root}/scripts/build_web_title_art.py"
-        --resources "${WA2_WEB_STARTUP_RESOURCES}" --output "${site}"
-    COMMAND python3 "${root}/scripts/build_web_startup.py"
-        --resources "${WA2_WEB_STARTUP_RESOURCES}" --output "${site}/startup"
+# Stage a clean deployment with explicit site and resource options.
+set(WA2_WEB_SITE_CONFIG "" CACHE FILEPATH "Optional deployment site-config.mjs")
+set(WA2_WEB_TITLE_RESOURCES "" CACHE PATH "Authorized PAK directory for launcher title artwork")
+set(WA2_WEB_STARTUP_RESOURCES "" CACHE PATH "Verified PAK directory for an explicit startup profile")
+set(WA2_WEB_STARTUP_PROFILE "" CACHE FILEPATH "Optional range profile for the startup bundles")
+set(deploy_options)
+if(WA2_WEB_SITE_CONFIG)
+    list(APPEND deploy_options --site-config "${WA2_WEB_SITE_CONFIG}")
+endif()
+if(WA2_WEB_TITLE_RESOURCES)
+    list(APPEND deploy_options --title-resources "${WA2_WEB_TITLE_RESOURCES}")
+endif()
+if(WA2_WEB_STARTUP_RESOURCES)
+    list(APPEND deploy_options --startup-resources "${WA2_WEB_STARTUP_RESOURCES}")
+endif()
+if(WA2_WEB_STARTUP_PROFILE)
+    list(APPEND deploy_options --startup-profile "${WA2_WEB_STARTUP_PROFILE}")
+endif()
+add_custom_target(wa2-web-deploy
+    COMMAND "${WA2_NODE}" "${stage_web_site}" deploy --wasm-dir "${site}"
+        --output "${CMAKE_CURRENT_BINARY_DIR}/deploy" ${deploy_options}
+    WORKING_DIRECTORY "${root}"
     DEPENDS wa2-game
     VERBATIM)
+add_custom_target(wa2-web-release DEPENDS wa2-web-deploy)
 
-add_subdirectory("${root}/tests/web_game_saves" save-check EXCLUDE_FROM_ALL)
-add_subdirectory("${root}/tests/web_game_present" present-check EXCLUDE_FROM_ALL)
+option(WA2_WEB_BUILD_CHECKS "Configure the browser save and presentation component checks" OFF)
+if(WA2_WEB_BUILD_CHECKS)
+    add_subdirectory("${root}/tests/web_game_saves" save-check EXCLUDE_FROM_ALL)
+    add_subdirectory("${root}/tests/web_game_present" present-check EXCLUDE_FROM_ALL)
+endif()

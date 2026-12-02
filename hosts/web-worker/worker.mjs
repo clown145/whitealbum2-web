@@ -1,10 +1,7 @@
 import { cloudAuth, cloudSession, purgeCloudAuth } from './cloud-auth.mjs';
 import { cloudRepository, cleanupCloudRepository } from './cloud-repository.mjs';
 
-// Only change this pin after publishing a manifest whose object URLs also
-// contain immutable Hub commits. No Hub credentials are needed.
-const defaultRevision = 'bb7f10acd4457edad6796eaed65d3cc5127f95d2';
-const hub = 'https://huggingface.co/datasets/clown145/wa2-assets/resolve/';
+const datasetPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const revisionPattern = /^[0-9a-f]{40}$/;
 const strongTag = /^"[\x21\x23-\x7e\x80-\xff]*"$/;
 const maxManifestBytes = 512 * 1024;
@@ -57,7 +54,7 @@ function encoded(path) {
   return path.split('/').map(encodeURIComponent).join('/');
 }
 
-function parseCatalog(bytes, revision) {
+function parseCatalog(bytes, revision, hub) {
   const source = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   if (source?.version !== 1 || !Array.isArray(source.files) || source.files.length > 4096) {
     throw Error('Bad catalog');
@@ -140,9 +137,9 @@ async function catalogBytes(response) {
   return result;
 }
 
-function cacheKey(origin, route) {
+function cacheKey(origin, dataset, route) {
   // No Range, cookies, query, or conditional headers on these internal keys.
-  return new Request(origin + '/assets/.edge-cache/v1/' + route);
+  return new Request(origin + '/assets/.edge-cache/v2/' + dataset + '/' + route);
 }
 
 async function cached(cache, key) {
@@ -241,15 +238,17 @@ export function createWorker(
   // Response, Stream or request-scoped promise across Worker invocations.
   const catalogs = new Map();
 
-  async function catalog(origin, revision, cache, request) {
-    const known = catalogs.get(revision);
+  async function catalog(origin, dataset, revision, cache, request) {
+    const identity = dataset + '/' + revision;
+    const known = catalogs.get(identity);
     if (known) return known;
-    const key = cacheKey(origin, 'catalog/' + revision);
+    const hub = 'https://huggingface.co/datasets/' + dataset + '/resolve/';
+    const key = cacheKey(origin, dataset, 'catalog/' + revision);
     const hit = await cached(cache, key);
     let value;
     if (hit) {
       try {
-        value = parseCatalog(await catalogBytes(hit), revision);
+        value = parseCatalog(await catalogBytes(hit), revision, hub);
       } catch { /* Reload invalid metadata. */ }
     }
     if (!value) {
@@ -260,7 +259,7 @@ export function createWorker(
         upstream,
       );
       const raw = await catalogBytes(response);
-      value = parseCatalog(raw, revision);
+      value = parseCatalog(raw, revision, hub);
       try {
         await cache?.put(
           key,
@@ -269,7 +268,7 @@ export function createWorker(
       } catch { /* Future isolates can still load the pinned Hub manifest. */ }
     }
     if (catalogs.size >= 9) catalogs.delete(catalogs.keys().next().value);
-    catalogs.set(revision, value);
+    catalogs.set(identity, value);
     return value;
   }
 
@@ -284,14 +283,14 @@ export function createWorker(
         return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
       }
       if (!['GET', 'HEAD'].includes(request.method)) return failure(405, 'method', { Allow: 'GET, HEAD' });
-      const current = env.HF_MANIFEST_REVISION ?? defaultRevision;
-      const previous = (env.HF_PREVIOUS_MANIFEST_REVISIONS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-      if (![current, ...previous].every((s) => revisionPattern.test(s)) || previous.length > 8) {
-        return failure(
-          503,
-          'configuration',
-        );
-      }
+      const { HF_DATASET: dataset, HF_MANIFEST_REVISION: current, HF_PREVIOUS_MANIFEST_REVISIONS: previousList } = env;
+      if (dataset === undefined && current === undefined && previousList === undefined)
+        return failure(503, 'not-configured');
+      if (typeof dataset !== 'string' || !datasetPattern.test(dataset) ||
+          typeof current !== 'string' || !revisionPattern.test(current) ||
+          (previousList !== undefined && typeof previousList !== 'string')) return failure(503, 'configuration');
+      const previous = (previousList ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (previous.length > 8 || !previous.every((s) => revisionPattern.test(s))) return failure(503, 'configuration');
       const listing = url.pathname === '/assets/manifest.json';
       const [, , rev, ...parts] = url.pathname.split('/');
       let path;
@@ -306,9 +305,9 @@ export function createWorker(
       }
       const cache = getCache();
       try {
-        const result = await catalog(url.origin, listing ? current : rev, cache, request);
+        const result = await catalog(url.origin, dataset, listing ? current : rev, cache, request);
         if (listing) {
-          const etag = '"manifest-v1-' + current + '"';
+          const etag = '"manifest-v1-' + dataset + '-' + current + '"';
           const headers = {
             ...isolation,
             'Content-Type': 'application/json; charset=utf-8',
@@ -360,7 +359,7 @@ export function createWorker(
             ETag: file.etag,
           });
         }
-        const key = cacheKey(url.origin, 'range/' + rev + '/' + start + '-' + end + '/' + encoded(path));
+        const key = cacheKey(url.origin, dataset, 'range/' + rev + '/' + start + '-' + end + '/' + encoded(path));
         const hit = await cached(cache, key);
         if (
           hit?.status === 200 && hit.body && hit.headers.get('Content-Length') === String(length) &&
@@ -401,6 +400,7 @@ export function createWorker(
 export default {
   ...createWorker(),
   async scheduled(_controller, env) {
+    if (!env.CLOUD_SAVE_DB || !env.CLOUD_SAVE_BUCKET) return;
     await Promise.all([purgeCloudAuth(env), cleanupCloudRepository(env)]);
   },
 };

@@ -7,73 +7,40 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { stageWebSite, webContentType, webVersion as hostVersion } from '../scripts/stage_web_site.mjs';
+import { fixtureFile, fixtureFiles } from './fixtures/web-game/assets.mjs';
 import { checkMobilePlay } from './web_mobile_play.mjs';
 import { checkSaveManager } from './web_save_manager.mjs';
 const { chromium, webkit } = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
-const { name: hostVersion } = JSON.parse(await readFile('config/release.json', 'utf8'));
-const assets = new Map(Object.entries({
-    '/': 'hosts/web-game/index.html', '/game.css': 'hosts/web-game/game.css', '/game.mjs': 'hosts/web-game/game.mjs',
-    ...Object.fromEntries(['manifest.webmanifest', 'app-icon.svg', 'app-icon-192.png', 'app-icon-512.png', 'apple-touch-icon.png']
-        .map(name => ['/' + name, 'hosts/web-game/' + name])),
-    '/launcher-text.mjs': 'hosts/web-game/launcher-text.mjs', '/save-manager.mjs': 'hosts/web-game/save-manager.mjs',
-    '/language-picker.mjs': 'hosts/web-game/language-picker.mjs',
-    '/browser-widgets.mjs': 'platform/web/browser-widgets.mjs', '/remote-pak.mjs': 'platform/web/remote-pak.mjs',
-    ...Object.fromEntries(['window-menu', 'widget-labels', 'game-language', 'game-viewport', 'audio-device', 'startup-bundles', 'bgm-read-ahead', 'kcap-read-ahead', 'opfs-cache', 'prefetch-assets',
-        'story-prefetch', 'story-prediction', 'save-transfer', 'save-zip', 'save-lock'].map(name => ['/' + name + '.mjs', 'platform/web/' + name + '.mjs']))
-}));
-const fakeModule = `export default async function(options) {
-    window.fixture = options;
-    const ui = options.wa2Widgets;
-    ui.connect((...args) => {
-        window.lastCommand = args[3];
-        if (args[2] === 0x10) ui.messageBox(4, {title:'退出确认',text:'结束游戏？'});
-    }, async result => {
-        if (result === 6) {
-            const root = await navigator.storage.getDirectory();
-            const handle = await root.getFileHandle('fixture-save',{create:true});
-            const file = await handle.createWritable();
-            await file.write('save-closed');
-            await file.close();
-            options.onExit(0);
-        }
-    });
-    ui.parent(1);
-    const item = (text, id, children = []) => ({text, id, state:0, type:0, children});
-    ui.menu(1, [item('画面设置(&V)', 0, [item('Fixture command', 41)]),
-        item('环境设置(&E)', 1, [item('Fixture command', 42)]),
-        item('系统(&S)', 2, [item('Fixture command', 43), item('结束', 40001)]),
-        item('帮助(&H)', 3, [item('版本信息', 40025), item('运行环境', 40026), item('Leaf公式HP', 40027)])]);
-    options.wa2HostEvent('frame','1');
-}`;
+const fixtureSite = await mkdtemp(resolve(tmpdir(), 'wa2-layout-fixture-'));
+await stageWebSite('fixture', { output: fixtureSite });
+const fakeModule = await readFile(resolve(fixtureSite, 'wa2-game.mjs'), 'utf8');
 const manifestRequests = [];
-// Two solid colors encoded as 752×448 and 1280×856 WebPs. No game files required.
-const titleArt = new Map([
-    ['/title-logo.webp', Buffer.from('UklGRjIAAABXRUJQVlA4TCYAAAAv78JvAAfQiyaUpf8BAUnS//2BEf3P+M9//vOf//znP//5z/8RAQ==','base64')],
-    ['/title-background.webp', Buffer.from('UklGRlIAAABXRUJQVlA4TEUAAAAv/8TVAAdQ+8pXv/8BAUnS//9hRP8z/vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+/xEA','base64')]
-]);
-const fixtureFile = path => ({ path, size:1, etag:'"fixture"', url:'./' + path });
-const fixtureFiles = ['grp.pak','ck-gal.pak','fon.pak','script.pak','fnt.pak'].map(fixtureFile);
+const optionalRequests = [];
 const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    const mime = {
-        mjs: 'text/javascript', css: 'text/css', webp: 'image/webp', svg: 'image/svg+xml', png: 'image/png',
-        webmanifest: 'application/manifest+json', json: 'application/json',
-    };
-    res.setHeader('Content-Type', mime[path.split('.').at(-1)] ?? 'text/html; charset=utf-8');
-    if (path === '/') return res.end((await readFile(assets.get(path), 'utf8')).replace('@version@', hostVersion));
-    if (assets.has(path)) return res.end(await readFile(assets.get(path)));
-    if (path === '/fixture-peer') return res.end('<!doctype html><title>Storage peer</title>');
-    if (titleArt.has(path)) return res.end(titleArt.get(path));
-    if (path === '/winter-studio.webp') return res.end(titleArt.get('/title-background.webp'));
-    if (path === '/wa2-game.mjs') return res.end(fakeModule);
+    if (path === '/fixture-peer') return res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'})
+        .end('<!doctype html><title>Storage peer</title>');
+    if (path.startsWith('/api/cloud-save/v1/') || path.startsWith('/startup/')) optionalRequests.push(path);
     if (path === '/local/manifest.json' || path === '/assets/manifest.json') {
         const first = !manifestRequests.includes(req.url);
         manifestRequests.push(req.url);
         if (first && path === '/local/manifest.json') return res.writeHead(503).end();
-        return res.end(JSON.stringify({ version: 1, files: fixtureFiles }));
+        return res.writeHead(200, {'Content-Type': 'application/json'})
+            .end(JSON.stringify({ version: 1, files: fixtureFiles }));
+    }
+    const asset = path === '/' ? 'index.html' : path.slice(1);
+    const type = webContentType(asset);
+    if (type && !asset.includes('/')) {
+        try {
+            const body = await readFile(resolve(fixtureSite, asset));
+            return res.writeHead(200, {'Content-Type': type}).end(body);
+        } catch (error) {
+            if (error.code !== 'ENOENT') return res.writeHead(500).end();
+        }
     }
     res.writeHead(404).end();
 });
@@ -132,13 +99,19 @@ async function checkStartupProgress(page) {
         contentType:'text/javascript',
         body:`await new Promise(resolve => window.releaseRuntime = resolve);\n${fakeModule}`,
     }));
+    await page.route('**/site-config.mjs', route => route.fulfill({
+        contentType:'text/javascript',
+        body:`export const siteConfig = {cloudSave:false, startup:{
+            indexHash:'${'a'.repeat(64)}', manifestRevision:'${'b'.repeat(40)}', assetRevision:'${'c'.repeat(40)}'
+        }};`,
+    }));
     await page.route('**/startup-bundles.mjs', route => route.fulfill({
         contentType:'text/javascript',
-        body:`export async function loadStartupBundles(catalog, {onProgress}) {
+        body:`export const createStartupBundleLoader = () => async (catalog, {onProgress}) => {
             window.openingProgress = loaded => onProgress({loaded, total:4 * 1048576});
             await new Promise(resolve => window.releaseOpening = resolve);
-            return {status:'unavailable', reason:'index-missing', lookup() {}};
-        }`,
+            return {status:'ready', lookup() {}};
+        };`,
     }));
     const phase = page.locator('#startup-phase'), progress = page.getByRole('progressbar');
     const assertPhase = async message => {
@@ -783,6 +756,7 @@ try {
     await boot.getByRole('button', {name:'もう一度起動'}).waitFor();
     assert.match(await boot.locator('#launch-notice').textContent(), /タイムアウト/);
     assert(!(await boot.evaluate(() => !!window.fixture)));
+    assert.deepEqual(optionalRequests, [], 'The default site must not fetch cloud APIs or startup files');
     console.log('Passed localized launch and menus, responsive fit, fullscreen shortcut, unload protection, background mute, OPFS exit and mobile gestures.');
 } finally {
     await browser?.close();
@@ -791,4 +765,5 @@ try {
     if (secureServer) await new Promise(ok => secureServer.close(ok));
     if (tlsRoot) await rm(tlsRoot,{recursive:true,force:true});
     await new Promise(ok => server.close(ok));
+    await rm(fixtureSite, {recursive:true,force:true});
 }

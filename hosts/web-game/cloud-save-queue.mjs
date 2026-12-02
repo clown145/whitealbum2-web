@@ -1,4 +1,4 @@
-export const cloudSaveSystemDelay = 5 * 60 * 1000;
+const cloudSaveSystemDelay = 5 * 60 * 1000;
 
 const queues = 'saves';
 const paths = 'paths';

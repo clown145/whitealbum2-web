@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from capture_nls_snapshot import write_snapshot
-from prepare_android_toolchain import digest
+from build_downloads import digest
 
 
 def main():

@@ -1,23 +1,31 @@
 {
-  "name": "white-album2-web",
+  "name": "wa2-browser-example",
   "main": "worker.mjs",
   "compatibility_date": "2026-11-27",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [
-    { "pattern": "wa2.kisaki.love", "custom_domain": true }
-  ],
+  // Copy this file to wrangler.local.jsonc and choose a Worker name and route.
+  // "routes": [{ "pattern": "wa2.example.org", "custom_domain": true }],
+  // "vars": {
+  //   "HF_DATASET": "owner/repo",
+  //   "HF_MANIFEST_REVISION": "<40-character immutable manifest commit>",
+  //   "HF_PREVIOUS_MANIFEST_REVISIONS": ""
+  // },
+  // Enable these bindings and the cleanup trigger when running cloud saves.
+  // "d1_databases": [
+  //   {
+  //     "binding": "CLOUD_SAVE_DB",
+  //     "database_name": "wa2-cloud-save",
+  //     "database_id": "<existing D1 database UUID>",
+  //     "migrations_dir": "migrations"
+  //   }
+  // ],
+  // "r2_buckets": [{ "binding": "CLOUD_SAVE_BUCKET", "bucket_name": "wa2-cloud-save" }],
+  // "triggers": { "crons": ["*/15 * * * *"] },
   "assets": {
-    "directory": "../../build/web-game/site",
+    "directory": "../../build/web-game/deploy",
     "binding": "ASSETS",
     "run_worker_first": ["/assets/*", "/api/cloud-save/v1/*"]
-  },
-  "d1_databases": [
-    { "binding": "CLOUD_SAVE_DB", "database_name": "white-album2-cloud-save", "database_id": "a0a7e6e0-f3df-4e28-9a12-c6ed5998b9a3", "migrations_dir": "migrations" }
-  ],
-  "r2_buckets": [
-    { "binding": "CLOUD_SAVE_BUCKET", "bucket_name": "white-album2-cloud-save" }
-  ],
-  "triggers": { "crons": ["*/15 * * * *"] }
+  }
 }

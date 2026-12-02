@@ -1,12 +1,8 @@
-Describe the concrete trigger and resulting behavior.
+Describe the browser behavior and the change that affects it.
 
-Validation:
-- Shared source set / affected adapter:
-- Bounded correctness checks:
-- Performance measurement boundary and memory limits:
-- Device/gameplay verification actually performed (if any):
-- Known unsupported targets or inputs:
+- Shared source or host adapter affected
+- Synthetic or component checks performed
+- Authorized startup or device checks performed, if applicable
+- Unsupported inputs or behavior still observed
 
-Confirm that this change includes no original game files, private generated
-inputs, saves, signing identities or credentials, and preserves dependency
-notices. Follow AGENTS.md and the porting contract.
+Review staged files for private game inputs, derived assets, saves, and credentials. Preserve dependency notices and follow `AGENTS.md` and the porting contract.

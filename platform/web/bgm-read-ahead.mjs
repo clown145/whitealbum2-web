@@ -251,8 +251,3 @@ class AudioReadAhead {
     return result;
   }
 }
-
-// Existing BGM-only callers can opt in independently of voice and effects.
-export class BgmDirectory extends AudioReadAhead {
-  constructor(size) { super(size, 'bgm', false, false); }
-}

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { webContentType } from "./stage_web_site.mjs";
 
 // These archives contain only constructed data. Keep the selected member far
 // away from the directory so an accidental full download shows up in the trace.
@@ -49,27 +50,32 @@ export function demoMedia() {
     return bytes;
 }
 
-const contentTypes = new Map([
-    [".html", "text/html; charset=utf-8"], [".mjs", "text/javascript; charset=utf-8"],
-    [".css", "text/css; charset=utf-8"], [".wasm", "application/wasm"], [".webp", "image/webp"]
-]);
-
-export async function serveWebPak(site, { port = 0, onRequest = () => {}, localRoot, game = false } = {}) {
+export async function serveWebPak(site, { port = 0, onRequest = () => {}, localRoot, game = false, fixture = false } = {}) {
     const root = await realpath(site);
+    if (fixture && (localRoot || await readFile(resolve(root, '.wa2-stage'), 'utf8') !== 'fixture\n'))
+        throw new Error('Use a stage created by stage_web_site.mjs fixture without a local resource directory');
+    game ||= fixture;
     const local = localRoot ? await (await import("./local_web_paks.mjs")).localPakOrigin(localRoot, { includeArtwork: game }) : null;
     const archives = new Map();
-    for (const [path, kcap] of [["demo.pak", true], ["IC/demo-lac.pak", false]]) {
-        const archive = demoArchive(kcap);
-        const etag = '"' + createHash("sha256").update(archive.bytes).digest("hex") + '"';
-        archives.set(path, { ...archive, etag });
+    if (fixture) {
+        const { fixtureFiles } = await import('../tests/fixtures/web-game/assets.mjs');
+        for (const { path, etag } of fixtureFiles) archives.set(path, { bytes: Buffer.from([0]), etag });
+    } else {
+        for (const [path, kcap] of [["demo.pak", true], ["IC/demo-lac.pak", false]]) {
+            const archive = demoArchive(kcap);
+            const etag = '"' + createHash("sha256").update(archive.bytes).digest("hex") + '"';
+            archives.set(path, { ...archive, etag });
+        }
+        const media = demoMedia();
+        archives.set("test-movie.pak", { bytes: media, etag: '"' + createHash("sha256").update(media).digest("hex") + '"' });
     }
-    const media = demoMedia();
-    archives.set("test-movie.pak", { bytes: media, etag: '"' + createHash("sha256").update(media).digest("hex") + '"' });
     const manifest = { version: 1, files: [...archives].map(([path, { bytes, etag }]) =>
         ({ path, url: "./" + path, size: bytes.length, etag })) };
     const server = createServer(async (req, res) => {
         res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
         res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+        res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+        res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Cache-Control", "no-store");
         const end = (status) => { res.writeHead(status); res.end(); };
         try {
@@ -121,10 +127,8 @@ export async function serveWebPak(site, { port = 0, onRequest = () => {}, localR
                 return res.end(req.method === "GET" ? bytes.subarray(start, endExclusive) : undefined);
             }
             const name = pathname === "/" ? "index.html" : pathname.slice(1);
-            let type = contentTypes.get(extname(name));
-            if (game && name === 'startup/index.json') type = 'application/json';
-            else if (game && /^startup\/[0-9a-f]{64}\.bin$/.test(name)) type = 'application/octet-stream';
-            else if (!type || !/^[a-zA-Z0-9_.-]+$/.test(name)) return end(404);
+            const type = webContentType(name);
+            if (!type || (!game && name.includes('/'))) return end(404);
             const file = await realpath(resolve(root, name));
             if (!file.startsWith(root + sep)) return end(404);
             const info = await stat(file);
@@ -149,10 +153,11 @@ export async function serveWebPak(site, { port = 0, onRequest = () => {}, localR
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-    const site = process.argv[2] ?? "build/web-pak/site";
-    const port = Number(process.argv[3] ?? 8080);
-    const localRoot = process.argv[4];
-    const game = process.argv.slice(5).includes("--game");
-    const { url } = await serveWebPak(site, { port, localRoot, game });
-    console.log(`${game ? "WA2 game" : "PAK reader"}: ${url}/${localRoot && !game ? "?manifest=/local/manifest.json" : ""}\nSynthetic manifest: ${url}/demo/manifest.json`);
+    const [site = "build/web-pak/site", portArg = '8080', ...options] = process.argv.slice(2);
+    const fixture = options.includes('--fixture');
+    const game = fixture || options.includes('--game');
+    const localRoot = options.find(option => !option.startsWith('--'));
+    const { url } = await serveWebPak(site, { port: Number(portArg), localRoot, game, fixture });
+    const label = fixture ? 'WA2 fixture' : game ? 'WA2 game' : 'PAK reader';
+    console.log(`${label}: ${url}/${localRoot && !game ? "?manifest=/local/manifest.json" : ""}\nSynthetic manifest: ${url}/demo/manifest.json`);
 }

@@ -31,3 +31,5 @@
 /tools/WindowsRecompTool-main/include/winrecomp/win32_state.hpp -text
 # Keep the pinned arithmetic sources identical to their upstream SHA-256s.
 /third_party/x87_math/** text eol=lf whitespace=-blank-at-eol,-blank-at-eof
+# Browser source archives need SDL's library and patched Web sources, not its standalone tests.
+/tools/SDL-release-2.32.10/test export-ignore

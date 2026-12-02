@@ -7,8 +7,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from prepare_android_toolchain import digest
-from prepare_media_sources import prepare_ffmpeg
+from build_downloads import digest
+from prepare_ffmpeg import prepare_ffmpeg
 
 ROOT = Path(__file__).resolve().parents[1]
 

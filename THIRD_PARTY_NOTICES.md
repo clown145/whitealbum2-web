@@ -3,7 +3,7 @@
 | Component | Use | License / notices |
 | --- | --- | --- |
 | WinRecomp runtime subset | Checked memory, ABI state and compatibility services | [MIT](tools/WindowsRecompTool-main/LICENSE), [provenance](tools/WindowsRecompTool-main/NOTICE.md) |
-| SDL 2.32.10 | Window, input, audio-device and Android lifecycle adapter | [zlib](tools/SDL-release-2.32.10/LICENSE.txt) |
+| SDL 2.32.10 | Window, input, presentation, and device integration | [zlib](tools/SDL-release-2.32.10/LICENSE.txt) |
 | MojoShader | Common shader parser and OpenGL translation adapter | [upstream license](tools/mojoshader-main/LICENSE.txt) |
 | MojoShader assembler | Shader assembly support | [upstream license](tools/mojoshader_assembler-main/LICENSE.txt) |
 | stb_vorbis 1.22 | Streaming Ogg/Vorbis decoding | [source and embedded MIT/public-domain terms](third_party/stb/stb_vorbis.c), [version record](third_party/stb/README.md) |
@@ -18,7 +18,7 @@ tools such as the Android SDK/NDK, JDK, CMake and Zig are not relicensed by this
 project and are not bundled in the source repository.
 
 FFmpeg source preparation and codec configuration are implemented in
-`scripts/prepare_media_sources.py` and `scripts/build_media_codec.py`. The
+`scripts/prepare_ffmpeg.py` and `scripts/build_media_codec.py`. The
 configuration disables GPL, nonfree and version-3-only components. A distributed
 statically linked host must be accompanied by matching source, configuration
 and application link materials for relinking with a modified LGPL library.
@@ -28,6 +28,13 @@ For integrated Main/SC releases, `scripts/package_special_release.py` combines
 the matching retained Main relink archive with SC's own checked link materials,
 corresponding FFmpeg source/configuration and notices. Its relink recipe uses
 SC's `libwa2_special.so` SONAME and is verified without launching a game.
+
+The browser WASM also links the selected FFmpeg components statically.
+`scripts/build_web_media.py` builds the corresponding wasm32 library and
+records its configuration. The APK/EXE relink archives apply to those
+platforms. For an authorized distribution of browser WASM, provide matching
+FFmpeg source/configuration and materials that allow relinking the browser
+application with a modified library. See the [browser deployment guide](docs/WEB_DEPLOY.md#发布范围).
 
 The separate native-engine development assembler,
 `scripts/package_native_preview.py`, supplies

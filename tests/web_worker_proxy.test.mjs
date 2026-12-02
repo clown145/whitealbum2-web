@@ -3,7 +3,8 @@ import test from 'node:test';
 import { createWorker } from '../hosts/web-worker/worker.mjs';
 
 const origin = 'https://play.example.org';
-const hub = 'https://huggingface.co/datasets/clown145/wa2-assets/resolve/';
+const dataset = 'example/asset-fixture';
+const hub = 'https://huggingface.co/datasets/' + dataset + '/resolve/';
 const active = '1'.repeat(40), old = '2'.repeat(40), assets = '3'.repeat(40);
 const large = 'IC/VOICE.PAK', small = 'grp/a b.tga';
 const assetUrl = (path) => hub + assets + '/' + path.split('/').map(encodeURIComponent).join('/');
@@ -69,6 +70,7 @@ function fixture(extra = {}) {
     return new Response(sample(start, n), { status: 206, headers });
   };
   const env = {
+    HF_DATASET: dataset,
     HF_MANIFEST_REVISION: active,
     ASSETS: {
       fetch: async (req) => {
@@ -97,6 +99,40 @@ function fixture(extra = {}) {
   }
   return { read, request, env, records, calls, make, staticCalls };
 }
+
+test('without an explicit Hub dataset and revision the Worker makes no upstream request', async () => {
+  const f = fixture();
+  delete f.env.HF_DATASET;
+  const incomplete = await f.read('/assets/manifest.json');
+  assert.equal(incomplete.response.status, 503);
+  assert.equal(incomplete.response.headers.get('X-WA2-Error'), 'configuration');
+  f.env.HF_DATASET = 'example/asset-fixture?x=y';
+  assert.equal((await f.read('/assets/manifest.json')).response.status, 503);
+  delete f.env.HF_DATASET;
+  delete f.env.HF_MANIFEST_REVISION;
+  const absent = await f.read('/assets/manifest.json');
+  assert.equal(absent.response.status, 503);
+  assert.equal(absent.response.headers.get('X-WA2-Error'), 'not-configured');
+  assert.equal(f.calls.length, 0);
+});
+
+test('catalog validators and cached metadata are scoped to the configured dataset', async () => {
+  const f = fixture({ catalog: url => {
+    const base = url.slice(0, url.lastIndexOf('/resolve/') + '/resolve/'.length);
+    return Response.json({ version: 1, files: entries.map(file => ({ ...file, url: file.url.replace(hub, base) })) });
+  } });
+  const { response: initial } = await f.read('/assets/manifest.json');
+  assert.equal(initial.status, 200);
+  f.env.HF_DATASET = 'example/another-fixture';
+  const headers = { 'If-None-Match': initial.headers.get('ETag') };
+  const { response: alternate } = await f.read('/assets/manifest.json', undefined, { headers });
+  assert.equal(alternate.status, 200);
+  assert.notEqual(alternate.headers.get('ETag'), initial.headers.get('ETag'));
+  assert.match(f.calls[1].url, /\/datasets\/example\/another-fixture\//);
+  assert.equal(f.records.size, 2);
+  assert.equal((await f.read('/assets/manifest.json', undefined, {}, f.make())).response.status, 200);
+  assert.equal(f.calls.length, 2);
+});
 
 test('a pinned manifest exposes only canonical same-origin object paths; static fallback retains isolation', async () => {
   const f = fixture();

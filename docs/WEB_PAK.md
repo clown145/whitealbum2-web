@@ -9,7 +9,7 @@
 从仓库根目录执行，以下 macOS/Linux 命令以较低优先级串行构建。
 
 ```sh
-EMCC_CORES=1 BINARYEN_CORES=1 nice -n 10 emcmake cmake -S hosts/web -B build/web-pak -G Ninja -DCMAKE_BUILD_TYPE=Release
+EMCC_CORES=1 BINARYEN_CORES=1 nice -n 10 emcmake cmake -S tools/web-pak -B build/web-pak -G Ninja -DCMAKE_BUILD_TYPE=Release
 EMCC_CORES=1 BINARYEN_CORES=1 nice -n 10 cmake --build build/web-pak --parallel 1
 node scripts/serve_web_pak.mjs build/web-pak/site 8080 build/web-local-paks
 ```
@@ -24,10 +24,10 @@ node scripts/serve_web_pak.mjs build/web-pak/site 8080 build/web-local-paks
 
 | 层 | 实现 | 作用 |
 | --- | --- | --- |
-| 网页与 WASM Worker | `hosts/web/` | 接收清单地址和成员选择，调用 C++ 读取器，显示结果 |
+| 网页与 WASM Worker | `tools/web-pak/` | 接收清单地址和成员选择，调用 C++ 读取器，显示结果 |
 | 文件描述符与归档 | `platform/resource_fd.cpp`、`engine/resource_archive.cpp` | 按原 PAK 偏移读取，在客户端解析 KCAP/LAC 并解压所选成员 |
-| 浏览器只读文件系统 | `platform/web/remote-fs.mjs`、`pak-bridge.mjs` | 将清单挂载在 `/wa2`，为 C/C++ 提供同步的文件读取与定位 |
-| 网络与缓存 | `platform/web/pak-io-worker.mjs`、`remote-pak.mjs`、`opfs-cache.mjs` | 独立 Worker 读取缺失区间，把校验过的字节送回请求方 |
+| 浏览器只读文件系统 | `tools/web-pak/remote-fs.mjs`、`tools/web-pak/pak-bridge.mjs` | 将清单挂载在 `/wa2`，为 C/C++ 提供同步的文件读取与定位 |
+| 网络与缓存 | `tools/web-pak/pak-io-worker.mjs`、`platform/web/remote-pak.mjs`、`platform/web/opfs-cache.mjs` | 独立 Worker 读取缺失区间，把校验过的字节送回请求方 |
 
 缓存未命中时，等待的是运行 WASM 的 Worker，页面仍可处理浏览器事件。网络按需传输原包的字节区间，已有压缩成员以整个成员为解压单位。对直接封装媒体的 PAK，可选择文件头或文件尾的 64 KiB 计算 SHA-256。Worker 消息 `{ op: "readRange", offset, length }` 也支持文件内自选区间，单次上限 256 KiB，返回起始偏移、字节数和摘要。该结果只验证所选区间，媒体解码与影片播放仍待接入。
 
@@ -37,29 +37,7 @@ node scripts/serve_web_pak.mjs build/web-pak/site 8080 build/web-local-paks
 
 ## 接入其他 HTTP 服务器
 
-静态部署可在首页填写清单 URL，或使用 `/?manifest=清单地址` 作为入口。本地副本模式会自动生成清单。以后更换存储服务时，沿用下面的版本 1 格式即可。以下大小和 ETag 是格式示例，实际值取自源站正在提供的同一版本对象。
-
-```json
-{
-  "version": 1,
-  "files": [
-    {
-      "path": "IC/example.pak",
-      "url": "./archives/example.pak",
-      "size": 2097152,
-      "etag": "\"example-v1\""
-    }
-  ]
-}
-```
-
-- `path` 是挂载目录下的相对文件名。保留子目录，路径使用 `/`。拒绝绝对路径、重复路径和 `..`。
-- `url` 可以是 HTTP(S) 对象地址，也可以是相对于**清单最终地址**的 URL。`size` 是完整 PAK 的字节数。`etag` 是对象的强 ETag，值包含双引号，并须与响应一致。
-- 线上静态站点通过 HTTPS 提供 `build/web-pak/site/` 的内容，本机开发可用回环 HTTP。给页面和 Worker 脚本返回 `Cross-Origin-Opener-Policy: same-origin`、`Cross-Origin-Embedder-Policy: require-corp`，使同步读取桥可用。以 `application/wasm` 提供 WASM。
-- 源站接受单区间 `Range: bytes=start-end`，返回 `206 Partial Content` 和准确的 `Content-Range`、`ETag`、响应字节数。按原包偏移寻址的 PAK 对象关闭传输压缩和自动内容转换。
-- 清单或 PAK 跨域时，在对应源站允许查看器页面的 Origin 读取。PAK 的 CORS 配置允许 `GET` 和 `Range`，并暴露 `Content-Range, ETag, Content-Encoding`。组件可直接使用本地服务。R2 等对象存储的上线部署可在验证实际包之后再做。
-
-若页面提示跨源隔离失败，先检查访问地址和 COOP/COEP 响应头。若 Range 请求返回整个文件的 `200`，组件取消响应，避免整包下载。ETag、区间、总长或内容编码不符也会报错。更新对象时应同时发布匹配的新清单，再加载新清单。本地副本改动后，重启本地服务以重新建立清单。网络中断和临时服务端错误会在有限重试后反馈给页面。
+静态部署时可在查看器首页填写清单 URL，或使用 `/?manifest=清单地址`。本地副本模式会自动生成清单。站点、清单与 PAK 源站需满足[资源清单格式和 HTTP 要求](WEB_RESOURCE_MANIFEST.md)。
 
 ## 和完整浏览器移植的关系
 

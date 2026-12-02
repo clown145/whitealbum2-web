@@ -3,7 +3,7 @@ export const languageNames = Object.freeze({
     'zh-CN': '简体中文', 'ja-JP': '日本語', 'en-US': 'English', 'uk-UA': 'Українська'
 });
 
-export const launcherText = {
+const launcherText = {
     'zh-CN': {
         manageSaves: '存档管理', closeSaves: '关闭存档管理', importSaves: '导入存档', chooseSaves: '选择文件',
         importHint: '单个 .sav 文件将放入本篇目录。', dropSaves: '将 .sav 或 ZIP 拖到这里',

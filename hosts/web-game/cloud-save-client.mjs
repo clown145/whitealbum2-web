@@ -2,7 +2,7 @@ import { applyCloudSaveChanges, cloudSaveBindingFile, maxCloudSaveBindingSize, s
 import { mergeCloudSaves } from './cloud-save-merge.mjs';
 import { maxSaveSize, maxTransferSize } from './save-zip.mjs';
 
-export const cloudEndpoint = '/api/cloud-save/v1';
+const cloudEndpoint = '/api/cloud-save/v1';
 const byPath = entries => new Map(entries.map(entry => [entry.path, entry]));
 const fileHash = entry => entry?.hash ?? null;
 const manifest = entries => [...entries.values()].map(({path,hash,size}) => ({path,hash,size}));

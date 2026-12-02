@@ -28,8 +28,10 @@ try {
                 const manifest = normalizeManifest(await (await fetch(url)).json(), url.href);
                 let startupCache;
                 if (withStartup) {
-                    const {loadStartupBundles} = await import('/startup-bundles.mjs');
-                    startupCache = await loadStartupBundles(manifest);
+                    const {createStartupBundleLoader} = await import('/startup-bundles.mjs');
+                    const {siteConfig} = await import('/site-config.mjs');
+                    const load = createStartupBundleLoader({ profile: siteConfig.startup });
+                    startupCache = await load(manifest);
                     if (startupCache.status !== 'ready') throw Error('Opening packs failed to load');
                 }
                 const store = new RemotePakStore(manifest, { startupCache, persistentCache: new OpfsRangeCache(),

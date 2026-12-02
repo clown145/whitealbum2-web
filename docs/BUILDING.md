@@ -266,7 +266,7 @@ the paths used by `scripts/generate_shared_aot.py`,
 hash or analyze the original EXE. Missing cached inputs are an explicit
 prerequisite failure; do not work around this by running the old EXE-based build
 entry points. When explicitly authorized to perform fresh static analysis of
-the SHA-matching Main input, use the [browser host recovery procedure](WEB_GAME.md)
+the SHA-matching Main input, use the [browser host recovery procedure](WEB_AOT_RECOVERY.md)
 to regenerate the shared source, initial data and analysis records.
 
 The omitted extension callback `0x456650` additionally uses the existing

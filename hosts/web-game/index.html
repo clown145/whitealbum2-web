@@ -22,7 +22,7 @@
         <fieldset id="settings" aria-labelledby="game-title">
           <div class="launch-layout">
             <div class="title-scene" aria-hidden="true">
-              <img id="scene-art" src="./title-background.webp" width="1280" height="856" fetchpriority="high" alt="">
+              <img id="scene-art" @titleBackgroundSource@ width="1280" height="856" fetchpriority="high" alt="">
               <div class="snowfall"></div>
             </div>
             <div class="launch-header flex justify-end">
@@ -36,7 +36,7 @@
             <div class="launch-hero">
               <h1 id="game-title" lang="en" aria-label="WHITE ALBUM2">
                 <span class="title-type">WHITE ALBUM<span>2</span></span>
-                <img id="title-art" src="./title-logo.webp" width="752" height="448" alt="">
+                <img id="title-art" @titleLogoSource@ width="752" height="448" alt="">
               </h1>
               <p class="edition-name"><span data-text="edition">本篇</span></p>
             </div>

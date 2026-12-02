@@ -42,18 +42,22 @@ target_compile_features(wa2_script PUBLIC cxx_std_20)
 target_include_directories(wa2_script PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(wa2_script PUBLIC wa2_engine wa2_progress wa2_scalar_math)
 # Builds without the legacy recompiler, Windows headers or a platform backend.
-add_executable(wa2_pcm_audio_tests "${CMAKE_CURRENT_SOURCE_DIR}/../tests/pcm_audio.cpp")
-target_link_libraries(wa2_pcm_audio_tests PRIVATE wa2_engine)
+if(NOT DEFINED WA2_COMPONENT_CHECKS OR WA2_COMPONENT_CHECKS)
+    add_executable(wa2_pcm_audio_tests "${CMAKE_CURRENT_SOURCE_DIR}/../tests/pcm_audio.cpp")
+    target_link_libraries(wa2_pcm_audio_tests PRIVATE wa2_engine)
+endif()
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     find_package(Threads REQUIRED)
     target_link_libraries(wa2_engine PUBLIC Threads::Threads)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../platform/portable.cmake")
     enable_testing()
-    add_test(NAME native_pcm COMMAND wa2_pcm_audio_tests "${CMAKE_BINARY_DIR}/native-pcm-tests.json")
-    add_test(NAME native_resources COMMAND wa2_resource_tests
-        "${CMAKE_CURRENT_SOURCE_DIR}/../res"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../build/resource-load/portable-samples.bin"
-        "${CMAKE_BINARY_DIR}/native-resource-tests.json")
+    if(TARGET wa2_pcm_audio_tests AND TARGET wa2_resource_tests)
+        add_test(NAME native_pcm COMMAND wa2_pcm_audio_tests "${CMAKE_BINARY_DIR}/native-pcm-tests.json")
+        add_test(NAME native_resources COMMAND wa2_resource_tests
+            "${CMAKE_CURRENT_SOURCE_DIR}/../res"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../build/resource-load/portable-samples.bin"
+            "${CMAKE_BINARY_DIR}/native-resource-tests.json")
+    endif()
     add_executable(wa2_vorbis_stream_tests "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vorbis_portable.cpp")
     target_link_libraries(wa2_vorbis_stream_tests PRIVATE wa2_platform)
     add_test(NAME native_vorbis COMMAND wa2_vorbis_stream_tests

@@ -21,7 +21,7 @@ export function createResourceReadAhead(path, size) {
   };
 }
 
-export class KcapReadAhead {
+class KcapReadAhead {
   #fileSize;
   #initialWindow;
   #header = new Uint8Array(16);

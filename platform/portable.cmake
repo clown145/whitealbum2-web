@@ -10,8 +10,10 @@ target_link_libraries(wa2_platform PUBLIC wa2_engine)
 if(WIN32)
     target_link_libraries(wa2_platform PRIVATE winmm)
 endif()
-add_executable(wa2_resource_tests "${WA2_PLATFORM_DIRECTORY}/../tests/resources.cpp")
-target_link_libraries(wa2_resource_tests PRIVATE wa2_platform)
-# Only the test's SHA-256 implementation is used; no runtime library is linked.
-target_include_directories(wa2_resource_tests PRIVATE
-    "${WA2_PLATFORM_DIRECTORY}/../tools/WindowsRecompTool-main/include")
+if(NOT DEFINED WA2_COMPONENT_CHECKS OR WA2_COMPONENT_CHECKS)
+    add_executable(wa2_resource_tests "${WA2_PLATFORM_DIRECTORY}/../tests/resources.cpp")
+    target_link_libraries(wa2_resource_tests PRIVATE wa2_platform)
+    # Only the test's SHA-256 implementation is used; no runtime library is linked.
+    target_include_directories(wa2_resource_tests PRIVATE
+        "${WA2_PLATFORM_DIRECTORY}/../tools/WindowsRecompTool-main/include")
+endif()

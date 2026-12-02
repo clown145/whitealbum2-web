@@ -1,15 +1,17 @@
 // Opt-in smoke check for the public Worker. Use a fresh Chromium context and
 // the launcher document. No game factory, UI input, saved games or screen reads.
-// CHROME_BIN=/path/to/chrome node tests/web_worker_live.mjs https://wa2.kisaki.love/
+// CHROME_BIN=/path/to/chrome node tests/web_worker_live.mjs https://your-site.example/ [object-count]
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 
-const site = new URL(process.argv[2] || 'https://wa2.kisaki.love/');
+const [, , siteArg, countArg] = process.argv;
+assert.ok(siteArg, 'Provide the Worker URL explicitly');
+const site = new URL(siteArg);
 assert.ok(site.protocol === 'https:' || (site.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(site.hostname)));
 assert.ok(!site.username && !site.password && !site.search && !site.hash && site.pathname === '/');
-const expectedObjects = Number(process.argv[3] ?? 84);
-assert.ok(Number.isSafeInteger(expectedObjects) && expectedObjects > 0);
+const expectedObjects = countArg === undefined ? undefined : Number(countArg);
+assert.ok(expectedObjects === undefined || (Number.isSafeInteger(expectedObjects) && expectedObjects > 0));
 const {chromium} = createRequire(resolve('build/web-test-deps/package.json'))('playwright-core');
 const browser = await chromium.launch({executablePath: process.env.CHROME_BIN || undefined});
 try {
@@ -110,7 +112,8 @@ try {
             rangeSHA256: Array.from(digest, x => x.toString(16).padStart(2,'0')).join(''),
             requests: samples, coldNetwork: cold.stats().networkRequests, reopenedNetwork: warm.stats().networkRequests};
     });
-    assert.equal(result.manifestObjects, expectedObjects, 'unexpected release manifest object count');
+    if (expectedObjects !== undefined)
+        assert.equal(result.manifestObjects, expectedObjects, 'unexpected release manifest object count');
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify(result));

@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createStartupBundleLoader, loadStartupBundles } from '../platform/web/startup-bundles.mjs';
+import { createStartupBundleLoader } from '../platform/web/startup-bundles.mjs';
 import { normalizeManifest, RemotePakStore } from '../platform/web/remote-pak.mjs';
 
 const digest = (data) => createHash('sha256').update(data).digest('hex');
 const origin = 'https://game.example', rev = '1'.repeat(40), objects = '2'.repeat(40);
+const fixtureHub = 'https://huggingface.co/datasets/example/asset-fixture/resolve/';
 const name = 'test.pak', localHash = 'a'.repeat(64);
 const address = origin + '/startup/index.json';
 const fileUrl = (host) => host + '/assets/' + rev + '/' + name;
@@ -141,7 +142,12 @@ test('a corrupt or interrupted bundle stays unavailable and retries only the mis
 });
 
 test('immutable remote and loopback whole-file identities are distinct; incompatible objects never receive startup bytes', async () => {
-  const f = fixture(), load = f.make();
+  const f = fixture();
+  const hubFile = { ...entry, url: fixtureHub + objects + '/' + name };
+  assert.equal((await f.make()({ version: 1, files: [hubFile] }, { indexUrl: address })).status, 'incompatible');
+  assert.equal(f.calls.length, 0);
+  f.options.profile.hub = fixtureHub;
+  const load = f.make();
   for (
     const [host, url, tag, expected] of [
       ['http://localhost:8081', 'http://localhost:8081/local/test.pak', '"' + localHash + '"', 'ready'],
@@ -151,7 +157,7 @@ test('immutable remote and loopback whole-file identities are distinct; incompat
       [origin, fileUrl(origin), entry.etag, 'ready'],
       [
         origin,
-        'https://huggingface.co/datasets/clown145/wa2-assets/resolve/' + objects + '/' + name,
+        hubFile.url,
         entry.etag,
         'ready',
       ],
@@ -175,6 +181,15 @@ test('immutable remote and loopback whole-file identities are distinct; incompat
     f.values.clear();
     f.options.intercept = async () => response;
     assert.equal((await f.make()(manifest, { indexUrl: address })).reason, reason);
+  }
+});
+
+test('the startup loader requires explicit immutable revisions, digest, and an optional canonical Hub URL', () => {
+  const { profile } = fixture().options;
+  assert.throws(() => createStartupBundleLoader(), /Invalid startup bundle profile/);
+  for (const invalid of [{ manifestRevision: 'main' }, { assetRevision: 'main' }, { indexHash: '' },
+    { hub: 'https://example.org/datasets/owner/repo/resolve/' }, { hub: fixtureHub + '?download=1' }]) {
+    assert.throws(() => createStartupBundleLoader({ profile: { ...profile, ...invalid } }), /Invalid startup bundle profile/);
   }
 });
 
@@ -235,8 +250,9 @@ test(
     skip: !process.env.WA2_STARTUP_TRACE || !process.env.WA2_STARTUP_LOOP_TRACE || !process.env.WA2_AUDIO_ROOT ||
       !process.env.WA2_STARTUP_SITE,
   },
-  async (t) => {
+  async () => {
     const { readFile, open } = await import('node:fs/promises'), { resolve } = await import('node:path');
+    const { pathToFileURL } = await import('node:url');
     const { uiPrefetchCandidates, createPrefetchResolver } = await import('../platform/web/prefetch-assets.mjs');
     const site = process.env.WA2_STARTUP_SITE, root = process.env.WA2_AUDIO_ROOT;
     const readJson = async (f) => JSON.parse(await readFile(f, 'utf8'));
@@ -245,13 +261,12 @@ test(
       version: 1,
       files: idx.files.map((f) => ({ ...f, url: '/local/' + f.path, etag: '"' + f.localSha256 + '"' })),
     }, 'http://localhost');
-    const saved = globalThis.fetch;
-    t.after(() => {
-      globalThis.fetch = saved;
+    const { siteConfig } = await import(pathToFileURL(resolve(site, 'site-config.mjs')).href);
+    const load = createStartupBundleLoader({
+      profile: siteConfig.startup,
+      fetcher: async (url) => new Response(await readFile(resolve(site, 'startup', new URL(url).pathname.split('/').at(-1)))),
     });
-    globalThis.fetch = async (url) =>
-      new Response(await readFile(resolve(site, 'startup', new URL(url).pathname.split('/').at(-1))));
-    const boot = await loadStartupBundles(mounted, { indexUrl: 'http://localhost/startup/index.json' });
+    const boot = await load(mounted, { indexUrl: 'http://localhost/startup/index.json' });
     assert.equal(boot.status, 'ready');
     const unexpected = [];
     const store = new RemotePakStore(mounted, {

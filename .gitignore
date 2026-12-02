@@ -41,6 +41,7 @@
 !/tools/mojoshader-main/
 !/tools/mojoshader_assembler-main/
 !/tools/wa2-pak-tool/
+!/tools/web-pak/
 # Generated game functions, raw initial RAM, CFGs and historical check inputs
 # remain local. They are not covered by the project MIT grant.
 /generated/
@@ -53,6 +54,8 @@
 **/node_modules/
 **/.gradle/
 **/.wrangler/
+/hosts/web-worker/wrangler.local.jsonc
+/hosts/web-game/site-config.local.mjs
 **/__pycache__/
 **/.wa2pak-cache/
 **/.wa2pak-manifest
@@ -78,6 +81,7 @@
 **/*.apk
 **/*.aab
 **/*.exe
+**/*.wasm
 **/*.dll
 **/*.so
 **/*.dylib
@@ -97,6 +101,9 @@
 **/*.dmp
 **/*.log
 **/*.bin
+# These launcher images are extracted from the original game's resources.
+**/title-background.webp
+**/title-logo.webp
 # Old host machine-code reconstructions are not the portable source release.
 /port/native_backend*.inc
 /port/native_backend*.S

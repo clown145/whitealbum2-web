@@ -1,5 +1,4 @@
 import { acquireSaveLock } from './save-lock.mjs';
-import { installCloudSaveUI } from './cloud-save-ui.mjs';
 
 const errorText = new Map([
     ['invalid-save', 'invalidSave'], ['unsupported-zip', 'invalidZip'], ['unsafe-path', 'badPath'],
@@ -8,7 +7,7 @@ const errorText = new Map([
     ['NotSupportedError', 'transferUnavailable'], ['QuotaExceededError', 'storageFull']
 ]);
 
-export function installSaveManager(getText, cloudAuto) {
+export function installSaveManager(getText, { cloudAuto, installCloudSaveUI } = {}) {
     const byId = id => document.getElementById(id);
     const open = byId('manage-saves'), dialog = byId('save-manager'), close = byId('close-saves');
     const actions = byId('save-actions'), review = byId('save-review'), feedback = byId('save-feedback');
@@ -17,7 +16,7 @@ export function installSaveManager(getText, cloudAuto) {
     const link = byId('backup-link'), dropzone = byId('save-dropzone');
     let release, transfer, root, plan, working = false;
     let dragDepth = 0;
-    const cloud = installCloudSaveUI(() => root, perform, cloudAuto);
+    const cloud = installCloudSaveUI?.(() => root, perform, cloudAuto);
 
     function clearDrag() {
         dragDepth = 0;
@@ -28,7 +27,7 @@ export function installSaveManager(getText, cloudAuto) {
         const disabled = working || !root;
         choose.disabled = download.disabled = apply.disabled = disabled;
         cancel.disabled = close.disabled = working;
-        cloud.busy(disabled);
+        cloud?.busy(disabled);
         dialog.setAttribute('aria-busy', String(working));
         if (disabled) clearDrag();
     }
@@ -85,14 +84,14 @@ export function installSaveManager(getText, cloudAuto) {
             const storage = await navigator.storage.getDirectory();
             await transfer.recoverSaveImport(storage);
             root = storage;
-        }).then(() => { if (root && dialog.open) void cloud.open(githubError); });
+        }).then(() => { if (root && dialog.open) void cloud?.open(githubError); });
     }
     open.addEventListener('click', () => openManager());
     open.disabled = false;
     close.addEventListener('click', () => { if (!working) dialog.close(); });
     dialog.addEventListener('cancel', event => { if (working) event.preventDefault(); });
     dialog.addEventListener('close', () => {
-        cloud.close();
+        cloud?.close();
         clearReview();
         clearDownload();
         root = undefined;
@@ -184,7 +183,7 @@ export function installSaveManager(getText, cloudAuto) {
         });
     });
     const returnUrl = new URL(location.href);
-    if (returnUrl.searchParams.get('cloud-save') === '1') {
+    if (cloud && returnUrl.searchParams.get('cloud-save') === '1') {
         const githubError = returnUrl.searchParams.has('cloud-error');
         returnUrl.searchParams.delete('cloud-save');
         returnUrl.searchParams.delete('cloud-error');

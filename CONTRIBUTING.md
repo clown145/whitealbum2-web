@@ -1,31 +1,11 @@
 # Contributing
 
-Read [AGENTS.md](AGENTS.md), [the porting contract](config/porting_contract.json)
-and [the architecture](docs/ARCHITECTURE.md) before changing code.
+Read [AGENTS.md](AGENTS.md), the [porting contract](config/porting_contract.json), and the [browser architecture](docs/WEB_ARCHITECTURE.md) before changing code.
 
-- The migration target is one native engine for all platforms. Compile the
-  same game logic on Windows and Android; keep OS and device adapters outside
-  game logic. The retained AOT release must still share its generated sources.
-- Native migration targets must not link recompiled functions, guest CPU state,
-  guest memory, machine-instruction interpreters or JITs. The original LSCR game
-  script language is handled by the common native engine. Unknown commands and
-  unsupported effects remain explicit; never add a second Android game engine.
-- Use existing generated C++/CFG and authorized cached inputs. Opening, hashing,
-  decoding, disassembling or running the original executable is outside the
-  current development contract.
-- Run one hidden, below-normal-priority build or bounded memory check at a time.
-  Do not launch the game, an emulator, UI automation, screen capture or an FPS
-  pressure test under the current contract.
-- Add a meaningful bounded correctness comparison for behavioral or numerical
-  changes. Report cold/repeated inputs, allocation/copy costs, fallback coverage
-  and memory limits when reporting a performance improvement.
-- Preserve full particle counts, ordering, aspect ratio, audio ownership and
-  source function contracts. A component speedup does not establish phone FPS.
-- Submit source and synthetic fixtures only. Never submit PAKs, EXEs, initial
-  game RAM, cached code translations, private logs, signing keys, credentials or
-  player saves. Check the staged files before committing.
+- Browser, Android, and Windows AOT hosts compile the same static game source set. Put OS, input, audio, files, and presentation behavior in host adapters. Keep the retained experimental native migration independent of generated functions and guest runtime state.
+- Use existing generated C++/CFG and authorized cached inputs. The documented Main recovery workflow requires explicit authorization for the matching local image. Daily browser builds reuse the prepared inputs. Unknown targets and unsupported behavior remain explicit.
+- Run one below-normal-priority build or bounded check at a time. Use synthetic fixtures where possible. The authorized browser startup check observes logs, counters, and resource requests. Game UI interaction and screen access remain under user control.
+- Run the relevant checks in the [browser build guide](docs/WEB_BUILD.md). Report the environment and scope separately for component checks, startup observations, and user-run gameplay or device results.
+- Keep original files, game-derived outputs, private analysis, caches, logs, credentials, and saves outside commits. Preserve dependency licenses and provenance. Check staged paths before committing. Follow the branch's push authorization in [AGENTS.md](AGENTS.md).
 
-Describe the trigger, resulting behavior and validation in a pull request.
-State device/gameplay verification separately from compilation and memory
-checks. Contributions to newly authored project files use the root MIT license;
-preserve dependency licenses and do not submit code you cannot license.
+Describe the concrete trigger, behavior, and verification in pull requests. Contributions to newly authored project files use the root MIT license.

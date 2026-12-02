@@ -1,16 +1,9 @@
-// Pinned to the generated index, which binds every stored byte range to the
-// matching public object and a content-addressed bundle. Changing the profile
-// requires updating this digest with the packer's printed index SHA-256.
-const release = {
-  manifestRevision: 'bb7f10acd4457edad6796eaed65d3cc5127f95d2',
-  assetRevision: 'adf7432f4f1e1cdcb5f41cfa1ab6a96f4e16594e',
-  indexHash: '4cd2c8d0f568328dcdb24cde5c9d530764a1e8d98237c1365928ec6b08a2510a',
-};
-const hub = 'https://huggingface.co/datasets/clown145/wa2-assets/resolve/';
 const MiB = 1024 * 1024;
 const maxIndexBytes = 128 * 1024;
 const cacheName = 'wa2-startup-bundles-v1';
 const digestPattern = /^[a-f0-9]{64}$/;
+const revisionPattern = /^[a-f0-9]{40}$/;
+const hubPattern = /^https:\/\/huggingface\.co\/datasets\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\/resolve\/$/;
 
 async function sha256(bytes) {
   return Array.from(
@@ -30,7 +23,7 @@ function sourceUrl(file, origin, profile, expected) {
   }
   if (
     url === origin + '/assets/' + profile.manifestRevision + '/' + name ||
-    url === hub + profile.assetRevision + '/' + name
+    (profile.hub && url === profile.hub + profile.assetRevision + '/' + name)
   ) {
     if (!expected || file.etag === expected.etag) return url;
     return;
@@ -280,12 +273,19 @@ function result(status, files = new Map(), details = {}) {
 
 export function createStartupBundleLoader(
   {
-    profile = release,
+    profile,
     fetcher = (...args) => fetch(...args),
     openCache = () => globalThis.caches?.open(cacheName),
     locks = globalThis.navigator?.locks,
   } = {},
 ) {
+  if (
+    !profile ||
+    ![profile.manifestRevision, profile.assetRevision].every((value) => typeof value === 'string' && revisionPattern.test(value)) ||
+    typeof profile.indexHash !== 'string' || !digestPattern.test(profile.indexHash) ||
+    (profile.hub !== undefined && (typeof profile.hub !== 'string' || !hubPattern.test(profile.hub)))
+  ) throw new TypeError('Invalid startup bundle profile');
+
   const jobs = new Map();
   const verified = new Map();
   let lastIndex;
@@ -429,5 +429,3 @@ export function createStartupBundleLoader(
     return result(errors.length ? 'partial' : 'ready', files, { errors, total });
   };
 }
-
-export const loadStartupBundles = createStartupBundleLoader();
