@@ -7,6 +7,8 @@ const journalName = 'wa2-main-save-transfer-v1';
 const marker = 'pending.json';
 const maxSlots = 102 * banks.length;
 const prefix = 'Documents/Leaf/';
+export const cloudSaveBindingFile = 'wa2-cloud-save-v1.json';
+export const maxCloudSaveBindingSize = 192 * 1024;
 function fail(code, message) { throw transferError(code, message); }
 function invalidSave() { fail('invalid-save', 'Invalid or unsupported Main save file'); }
 function sizeLimit() { fail('save-limit', 'Save transfer exceeds its size limit'); }
@@ -15,7 +17,8 @@ function slotName(name) {
     if (/^save_q\.sav$/i.test(name)) return 'save_Q.sav';
     return /^save_[0-9]{2}\.sav$/i.test(name) ? name.toLowerCase() : null;
 }
-function savePath(name) {
+export function canonicalizeSavePath(name) {
+    if (typeof name !== 'string') return null;
     const normalized = name.replaceAll('\\', '/');
     const parts = normalized.split('/');
     if (parts.at(-1) === '') parts.pop(); // ZIP directory entry.
@@ -35,7 +38,8 @@ function savePath(name) {
     return prefix + bank + '/' + slot;
 }
 
-function checkSave(path, bytes) {
+export function validateSaveBytes(path, bytes) {
+    if (typeof path !== 'string' || canonicalizeSavePath(path) !== path || !(bytes instanceof Uint8Array)) invalidSave();
     if (bytes.length > maxSaveSize) sizeLimit();
     // Sys.sav has no signature. The AOT writer can stop after any of three
     // complete blocks: read history, the combined gallery banks, global flags.
@@ -103,6 +107,7 @@ function physical(path) {
     return ['wa2-main', ...parts];
 }
 async function destination(root, path, create = false) {
+    if (path === cloudSaveBindingFile) return {dir:root, name:cloudSaveBindingFile};
     const parts = physical(path), name = parts.pop();
     return {dir: await directory(root, parts, create), name};
 }
@@ -115,11 +120,14 @@ async function writeFile(dir, name, contents) {
     try { await writer.write(contents); await writer.close(); }
     catch (error) { try { await writer.abort(); } catch { /* The stream may already be closed. */ } throw error; }
 }
+async function digestBytes(bytes) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return Array.from(hash, n => n.toString(16).padStart(2,'0')).join('');
+}
 async function digest(file) {
     if (!file) return null;
     if (file.size > maxSaveSize) sizeLimit();
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
-    return Array.from(hash, n => n.toString(16).padStart(2,'0')).join('');
+    return digestBytes(await file.arrayBuffer());
 }
 async function currentFile(root, path) {
     const {dir, name} = await destination(root, path);
@@ -141,18 +149,22 @@ export async function recoverSaveImport(root) {
     try {
         if (pending.size > 128 * 1024) invalidSave();
         const entries = JSON.parse(await pending.text());
-        if (!Array.isArray(entries) || !entries.length || entries.length > maxSlots) invalidSave();
+        if (!Array.isArray(entries) || !entries.length || entries.length > maxSlots + 1) invalidSave();
         const seen = new Set();
         let total = 0;
         const backups = [];
         for (const [i, entry] of entries.entries()) {
-            if (!entry || typeof entry.path !== 'string' || savePath(entry.path) !== entry.path || seen.has(entry.path)) invalidSave();
-            seen.add(entry.path);
+            const path = entry?.path;
+            const binding = path === cloudSaveBindingFile;
+            if (typeof path !== 'string' || (!binding && canonicalizeSavePath(path) !== path) || seen.has(path)) invalidSave();
+            seen.add(path);
             let backup = null;
             if (entry.previous !== null) {
                 if (typeof entry.previous !== 'string' || !/^[0-9a-f]{64}$/.test(entry.previous)) invalidSave();
                 backup = await openFile(journal, String(i));
-                if (!backup || (total += backup.size) > maxTransferSize || await digest(backup) !== entry.previous) invalidSave();
+                if (!backup) invalidSave();
+                if (binding ? backup.size > maxCloudSaveBindingSize : (total += backup.size) > maxTransferSize) invalidSave();
+                if (await digest(backup) !== entry.previous) invalidSave();
             }
             backups.push(backup);
         }
@@ -178,10 +190,7 @@ export async function recoverSaveImport(root) {
     await removeJournal(root);
 }
 
-export async function exportSaveBackup(root) {
-    if (await pendingJournal(root)) fail('save-changed', 'Recover the previous save import first');
-    const entries = [];
-    let total = 0;
+async function* saveFiles(root) {
     for (const bank of banks) {
         const {dir} = await destination(root, prefix + bank + '/Sys.sav');
         if (!dir) continue;
@@ -190,17 +199,107 @@ export async function exportSaveBackup(root) {
             if (!slot || item.kind !== 'file') continue;
             const path = prefix + bank + '/' + slot;
             if (item.name !== physical(path).at(-1)) continue;
-            const file = await item.getFile();
-            total += file.size;
-            if (file.size > maxSaveSize || total > maxTransferSize) sizeLimit();
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            // A backup preserves the user's existing bytes, including damaged
-            // saves which may be repairable on PC. Import validates every file.
-            entries.push({path, bytes, modified:file.lastModified});
+            yield {path, file:await item.getFile()};
         }
+    }
+}
+
+export async function exportSaveBackup(root) {
+    if (await pendingJournal(root)) fail('save-changed', 'Recover the previous save import first');
+    const entries = [];
+    let total = 0;
+    for await (const {path, file} of saveFiles(root)) {
+        total += file.size;
+        if (file.size > maxSaveSize || total > maxTransferSize) sizeLimit();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        // A backup preserves the user's existing bytes, including damaged
+        // saves which may be repairable on PC. Import validates every file.
+        entries.push({path, bytes, modified:file.lastModified});
     }
     entries.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     return {blob:entries.length ? packSaves(entries) : null, count:entries.length};
+}
+
+export async function snapshotCloudSaves(root) {
+    if (await pendingJournal(root)) fail('save-changed', 'Recover the previous save import first');
+    const entries = new Map();
+    for await (const {path, file} of saveFiles(root)) {
+        entries.set(path, {path, hash:await digest(file), size:file.size, file});
+    }
+    return entries;
+}
+
+async function applySaveChanges(root, entries, previous) {
+    let journal, live = false;
+    try {
+        if (await pendingJournal(root)) fail('save-changed', 'Another save import is pending');
+        journal = await directory(root, [journalName], true);
+        let backupSize = 0;
+        for (const [i, item] of previous.entries()) {
+            const old = await currentFile(root, item.path);
+            if (await digest(old) !== item.previous) fail('save-changed', 'A save changed after the import was prepared');
+            if (!old) continue;
+            if (item.path === cloudSaveBindingFile ? old.size > maxCloudSaveBindingSize : (backupSize += old.size) > maxTransferSize) sizeLimit();
+            await writeFile(journal, String(i), old);
+        }
+        await writeFile(journal, marker, JSON.stringify(previous));
+        live = true;
+        for (const {path, bytes} of entries) {
+            const {dir, name} = await destination(root, path, bytes !== null);
+            if (bytes !== null) await writeFile(dir, name, bytes);
+            else if (dir) await optional(() => dir.removeEntry(name));
+        }
+        await journal.removeEntry(marker);
+    } catch (error) {
+        if (live) await recoverSaveImport(root);
+        else if (journal) await removeJournal(root);
+        throw error;
+    }
+    // The marker's removal committed the import. A leftover staging
+    // directory can be cleaned on the next lock owner’s recovery.
+    try { await removeJournal(root); } catch { /* Live saves are committed. */ }
+}
+
+// All callers hold the game/save lock. The expected hashes describe local
+// bytes at the time the sync was planned, including null for absent slots.
+// The binding records the same common version as the changes, so publish both
+// under one journal marker even when that version changes no local saves.
+export async function applyCloudSaveChanges(root, {writes, deletes, expected, binding}) {
+    const entries = [], previous = [], seen = new Set();
+    let total = 0;
+    function checkPath(path) {
+        if (typeof path !== 'string' || canonicalizeSavePath(path) !== path || seen.has(path)) invalidSave();
+        const oldHash = expected.get(path);
+        if (oldHash !== null && (typeof oldHash !== 'string' || !/^[0-9a-f]{64}$/.test(oldHash))) invalidSave();
+        seen.add(path);
+        previous.push({path, previous:oldHash});
+    }
+    for (const {path, bytes, hash} of writes) {
+        checkPath(path);
+        const size = bytes instanceof Blob ? bytes.size : bytes instanceof Uint8Array ? bytes.byteLength : null;
+        if (size === null) invalidSave();
+        total += size;
+        if (size > maxSaveSize || total > maxTransferSize) sizeLimit();
+        const body = bytes instanceof Blob ? bytes : new Blob([bytes]);
+        const data = new Uint8Array(await body.arrayBuffer());
+        validateSaveBytes(path, data);
+        if (await digestBytes(data) !== hash) invalidSave();
+        entries.push({path, bytes:body});
+    }
+    for (const path of deletes) {
+        checkPath(path);
+        entries.push({path, bytes:null});
+    }
+    if (binding !== undefined) {
+        if (typeof binding !== 'string') invalidSave();
+        const bytes = new TextEncoder().encode(binding);
+        if (bytes.length > maxCloudSaveBindingSize) sizeLimit();
+        const old = await currentFile(root, cloudSaveBindingFile);
+        if (old?.size > maxCloudSaveBindingSize) sizeLimit();
+        entries.push({path:cloudSaveBindingFile, bytes});
+        previous.push({path:cloudSaveBindingFile, previous:await digest(old)});
+    }
+    if (entries.length) await applySaveChanges(root, entries, previous);
 }
 
 export async function prepareSaveImport(root, files) {
@@ -220,11 +319,11 @@ export async function prepareSaveImport(root, files) {
     for (const file of files) {
         if (/\.zip$/i.test(file.name)) {
             for (const member of await zipMembers(file)) {
-                const path = savePath(member.name);
+                const path = canonicalizeSavePath(member.name);
                 if (path) add(path, member.size, member.read);
             }
         } else {
-            const path = savePath(file.webkitRelativePath || file.name);
+            const path = canonicalizeSavePath(file.webkitRelativePath || file.name);
             if (!path) invalidSave();
             add(path, file.size, async () => new Uint8Array(await file.arrayBuffer()));
         }
@@ -234,7 +333,7 @@ export async function prepareSaveImport(root, files) {
     let oldSize = 0;
     for (const [path, read] of candidates) {
         let bytes;
-        try { bytes = await read(); checkSave(path, bytes); }
+        try { bytes = await read(); validateSaveBytes(path, bytes); }
         catch (error) {
             if (error instanceof Error) error.path = path;
             throw error;
@@ -252,33 +351,12 @@ export async function prepareSaveImport(root, files) {
             if (applied) return;
             if (applying) fail('save-changed', 'This save import is already running');
             applying = true;
-            let journal, live = false;
             try {
-                if (await pendingJournal(root)) fail('save-changed', 'Another save import is pending');
-                journal = await directory(root, [journalName], true);
-                for (const [i, item] of previous.entries()) {
-                    const old = await currentFile(root, item.path);
-                    if (await digest(old) !== item.previous) fail('save-changed', 'A save changed after the import was prepared');
-                    if (old) await writeFile(journal, String(i), old);
-                }
-                await writeFile(journal, marker, JSON.stringify(previous));
-                live = true;
-                for (const {path, bytes} of entries) {
-                    const {dir, name} = await destination(root, path, true);
-                    await writeFile(dir, name, bytes);
-                }
-                await journal.removeEntry(marker);
+                await applySaveChanges(root, entries, previous);
                 applied = true;
-            } catch (error) {
-                if (live) await recoverSaveImport(root);
-                else if (journal) await removeJournal(root);
-                throw error;
             } finally {
                 applying = false;
             }
-            // The marker's removal committed the import. A leftover staging
-            // directory can be cleaned on the next lock owner’s recovery.
-            try { await removeJournal(root); } catch { /* Live saves are committed. */ }
         },
     };
 }

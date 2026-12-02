@@ -1,4 +1,5 @@
 import { acquireSaveLock } from './save-lock.mjs';
+import { installCloudSaveUI } from './cloud-save-ui.mjs';
 
 const errorText = new Map([
     ['invalid-save', 'invalidSave'], ['unsupported-zip', 'invalidZip'], ['unsafe-path', 'badPath'],
@@ -16,6 +17,7 @@ export function installSaveManager(getText) {
     const link = byId('backup-link'), dropzone = byId('save-dropzone');
     let release, transfer, root, plan, working = false;
     let dragDepth = 0;
+    const cloud = installCloudSaveUI(() => root, perform);
 
     function clearDrag() {
         dragDepth = 0;
@@ -26,6 +28,7 @@ export function installSaveManager(getText) {
         const disabled = working || !root;
         choose.disabled = download.disabled = apply.disabled = disabled;
         cancel.disabled = close.disabled = working;
+        cloud.busy(disabled);
         dialog.setAttribute('aria-busy', String(working));
         if (disabled) clearDrag();
     }
@@ -68,7 +71,7 @@ export function installSaveManager(getText) {
         }
     }
 
-    open.addEventListener('click', () => {
+    function openManager(githubError) {
         if (dialog.open || working) return;
         clearReview();
         clearDownload();
@@ -82,12 +85,14 @@ export function installSaveManager(getText) {
             const storage = await navigator.storage.getDirectory();
             await transfer.recoverSaveImport(storage);
             root = storage;
-        });
-    });
+        }).then(() => { if (root && dialog.open) void cloud.open(githubError); });
+    }
+    open.addEventListener('click', () => openManager());
     open.disabled = false;
     close.addEventListener('click', () => { if (!working) dialog.close(); });
     dialog.addEventListener('cancel', event => { if (working) event.preventDefault(); });
     dialog.addEventListener('close', () => {
+        cloud.close();
         clearReview();
         clearDownload();
         root = undefined;
@@ -175,4 +180,12 @@ export function installSaveManager(getText) {
             report('exportedSaves', count);
         });
     });
+    const returnUrl = new URL(location.href);
+    if (returnUrl.searchParams.get('cloud-save') === '1') {
+        const githubError = returnUrl.searchParams.has('cloud-error');
+        returnUrl.searchParams.delete('cloud-save');
+        returnUrl.searchParams.delete('cloud-error');
+        history.replaceState(history.state, '', returnUrl);
+        openManager(githubError);
+    }
 }

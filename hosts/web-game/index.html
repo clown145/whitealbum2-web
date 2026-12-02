@@ -124,6 +124,50 @@
               </div>
               <button type="button" class="frost-control" id="export-saves" data-text="downloadBackup">下载 ZIP</button>
             </section>
+            <section class="cloud-panel" id="cloud-panel" aria-labelledby="cloud-heading" hidden>
+              <h3 id="cloud-heading" data-cloud="title">云存档</h3>
+              <form id="cloud-credentials" hidden>
+                <label id="cloud-username-label"><span data-cloud="username">登录名</span>
+                  <input id="cloud-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="39" required>
+                </label>
+                <label><span data-cloud="password">密码</span>
+                  <input id="cloud-password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+                </label>
+                <p id="cloud-password-hint" data-cloud="passwordHint" hidden>至少 15 个字符。</p>
+                <div class="cloud-actions">
+                  <button class="frost-control cloud-primary" id="cloud-auth-submit" type="submit"></button>
+                  <a class="frost-control" id="cloud-github" href="/api/cloud-save/v1/auth/github?mode=signup" data-cloud="github">使用 GitHub</a>
+                  <a class="frost-control" id="cloud-forgot" href="/api/cloud-save/v1/auth/github?mode=reset" data-cloud="forgot">找回密码</a>
+                  <button class="frost-control" id="cloud-auth-cancel" type="button" data-cloud="cancel" hidden>取消</button>
+                </div>
+              </form>
+              <div id="cloud-account" hidden>
+                <p id="cloud-user"></p>
+                <div class="cloud-capacity">
+                  <progress id="cloud-meter" max="16777216" value="0" aria-labelledby="cloud-usage"></progress>
+                  <p id="cloud-usage"></p>
+                </div>
+                <div class="cloud-actions">
+                  <button class="frost-control cloud-primary" type="button" id="cloud-sync" data-cloud="sync">立即同步</button>
+                  <button class="frost-control" type="button" id="cloud-history" data-cloud="history" aria-expanded="false" aria-controls="cloud-versions">历史版本</button>
+                  <button class="frost-control" type="button" id="cloud-logout" data-cloud="logout">退出登录</button>
+                </div>
+                <section id="cloud-versions" aria-labelledby="cloud-history" hidden>
+                  <ul id="cloud-version-list" class="cloud-list"></ul>
+                  <button class="frost-control" id="cloud-prune" type="button" data-cloud="prune">清理旧历史</button>
+                </section>
+                <section id="cloud-review" aria-labelledby="cloud-review-title" hidden>
+                  <h4 id="cloud-review-title"></h4>
+                  <p id="cloud-review-note"></p>
+                  <ul id="cloud-changes" class="cloud-list"></ul>
+                  <div class="cloud-actions">
+                    <button class="frost-control cloud-primary" type="button" id="cloud-apply" data-cloud="apply">确认</button>
+                    <button class="frost-control" type="button" id="cloud-cancel" data-cloud="cancel">取消</button>
+                  </div>
+                </section>
+              </div>
+              <p id="cloud-feedback" role="status"></p>
+            </section>
           </div>
           <section id="save-review" hidden aria-labelledby="review-heading">
             <h3 id="review-heading" data-text="reviewImport">确认导入</h3>

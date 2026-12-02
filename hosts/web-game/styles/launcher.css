@@ -363,6 +363,52 @@
   #save-feedback[data-error] { color: var(--danger); background: var(--attention); }
   #save-feedback:empty { display: none; }
   #backup-link { display: inline-flex; align-items: center; color: var(--accent); text-underline-offset: .18em; }
+  .cloud-panel {
+    display: grid;
+    gap: .65rem;
+    min-width: 0;
+    padding: clamp(.75rem, 2.7vw, 1.12rem);
+    border: 1px solid var(--divider);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+  }
+  #cloud-credentials { display: grid; gap: .62rem; }
+  #cloud-credentials label { display: grid; gap: .24rem; font-size: .85rem; }
+  #cloud-credentials input {
+    width: 100%;
+    min-height: 44px;
+    padding: .48rem .65rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-control);
+    background: var(--surface-raised);
+  }
+  .cloud-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .48rem; }
+  .cloud-actions a { display: inline-flex; align-items: center; justify-content: center; }
+  .cloud-actions .cloud-primary { border-color: transparent; color: var(--on-accent); background: var(--accent); }
+  .cloud-actions .cloud-primary:enabled:hover { background: var(--accent-hover); }
+  #cloud-user { font-weight: 650; color: var(--ink); }
+  .cloud-capacity { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; margin: .38rem 0 .65rem; }
+  .cloud-capacity progress { flex: 1 1 8rem; height: .6rem; accent-color: var(--accent); }
+  .cloud-capacity #cloud-usage { margin: 0; font-variant-numeric: tabular-nums; }
+  #cloud-review, #cloud-versions { margin-top: .75rem; }
+  #cloud-review h4 { font-size: .95rem; font-weight: 650; }
+  .cloud-list {
+    max-height: min(14rem, 34dvh);
+    overflow: auto;
+    margin: .55rem 0;
+    border: 1px solid var(--divider);
+    border-radius: var(--radius-control);
+    background: var(--surface-raised);
+  }
+  .cloud-list:empty { display: none; }
+  .cloud-list li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .4rem .6rem; font-size: .83rem; overflow-wrap: anywhere; }
+  .cloud-list li + li { border-top: 1px solid var(--divider); }
+  .cloud-list .save-badge { white-space: normal; text-align: end; }
+  .cloud-list fieldset { min-width: 0; }
+  .cloud-list fieldset label { display: flex; align-items: center; min-height: 44px; gap: .4rem; }
+  .cloud-list input[type="radio"] { appearance: auto; accent-color: var(--accent); width: 1rem; height: 1rem; flex: none; }
+  #cloud-feedback:empty { display: none; }
+  #cloud-feedback[data-error] { color: var(--danger); }
 
   @media (prefers-color-scheme: dark) {
     #launch-screen {

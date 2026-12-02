@@ -63,6 +63,14 @@ Android 系统 WebView 默认不开放 `SharedArrayBuffer` 等需要跨源隔离
 
 在 Chromium 和 WebKit 的临时存储中，已把 10 个 PC 手动槽和 1 个系统档导入、导出，再与原文件逐字节核对。重新打开浏览器后，共享 AOT 的存档预览入口读出了全部 10 个槽的原始头和缩略图。另用合成的剧情数据验证了手动槽和快存经备份还原后能恢复脚本位置与变量；实际 PC 槽的后续剧情和 Windows 实机的反向续玩未逐项验证。
 
+### 网页云存档
+
+云服务配置完成后，在启动页的「存档管理」中首次选择 GitHub 验证。返回网页后，确认登录名并设置至少 15 个字符的密码。登录名预填 GitHub 用户名，可以修改。之后可以直接用站内登录名和密码登录，忘记密码时由绑定的 GitHub 账号验证。每个浏览器的本地存档仍保存在本站 OPFS 中。
+
+- 外部 `.sav` 或 ZIP 先经上方的导入入口写入网页存档库。云端只接收独立通过服务端校验的本篇手动档、快存和系统档。`Sys.sav` 格式没有签名，按已知完整写入长度检查。
+- 点击「立即同步」比较本浏览器的基准版本、当前本地存档和云端版本。不同槽可以合并，同槽冲突逐一选择。首次上传、切换账号后携带本地档、以及会删除云端文件的同步会显示确认清单。若需要保留冲突的两个版本，可在确认前下载本地 ZIP。
+- 历史中恢复不同内容的旧版本会生成一条新提交。本地有未同步改动时需先同步。每账号共用 16 MiB，按 R2 中不同内容的字节数计入配额，同一内容只占用一次。当前档、可恢复历史和暂存上传均占用配额。可以在历史里清理旧版本，清理保留当前版本。每个账号至多保留 256 条提交。上传中断后的暂存会定期回收。
+
 ### 前端样式与主屏幕模式
 
 宿主使用原生 HTML 和 ES Modules，Tailwind CSS v4 仅在维护样式时运行。基础色板、字体和圆角映射为语义化的表面、边框及文字色，再由启动页、舞台和控件样式使用。修改 `hosts/web-game/styles/` 后，在宿主目录重新生成并提交 `game.css`。
@@ -172,7 +180,7 @@ CMake 直接复制已压缩的 `game.css`，正常构建和浏览器测试无需
 
 正式域名为 `wa2.kisaki.love`。Wrangler 通过 Static Assets 发布 `build/web-game/site/` 的启动页和 WASM，通过 `/assets/*` 处理游戏资源。浏览器从同源清单取得带版本的文件路径。Worker 按清单记录的字节偏移访问 Hugging Face，并在服务端跟随 CDN 跳转。
 
-部署使用拥有该域名的 Cloudflare 账号和 Wrangler 4。以下命令从项目根目录构建并发布站点。
+部署使用拥有该域名的 Cloudflare 账号和 Wrangler 4。先按下方说明配置云存档服务，再从项目根目录构建并发布站点。
 
 ```sh
 nice -n 10 cmake -S hosts/web-game -B build/web-game
@@ -183,6 +191,14 @@ wrangler deploy --config hosts/web-worker/wrangler.jsonc
 Worker 把已校验的资源区间按清单版本、路径和起止字节写入访问者所在机房的边缘缓存，TTL 为一年。命中相同区间时直接返回 HTTP 206，响应头 `X-WA2-Cache` 提供命中状态。缓存可以提前淘汰。未带版本的清单响应在浏览器端最多缓存 60 秒。站点更新由 Static Assets 管理，入口和未带哈希的 JS、WASM 会重新验证。存档仍由当前站点的 OPFS 保存，从本机域名换到正式域名会使用独立的存档空间。
 
 更新资源时，将发布好的 Hugging Face **清单提交**填入 Wrangler 配置的变量 `HF_MANIFEST_REVISION` 并重新部署。清单中的对象 URL 须固定到同一数据集里的具体 Git 提交。要继续服务旧页面，可将此前的清单提交保存在 `HF_PREVIOUS_MANIFEST_REVISIONS`（逗号分隔，最多八项）。[Cloudflare 边缘缓存](https://developers.cloudflare.com/workers/runtime-apis/cache/) · [Workers 自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+
+### 配置云存档服务
+
+在目标 Cloudflare 账号准备 `white-album2-cloud-save` D1 和同名私有 R2 桶，将实际 D1 ID 填入部署配置的 `CLOUD_SAVE_DB` 绑定。使用 `wrangler d1 migrations apply CLOUD_SAVE_DB --remote --config hosts/web-worker/wrangler.jsonc` 应用迁移。Worker 使用独立的 `/api/cloud-save/v1/` 路由，定时清理过期会话和暂存上传。
+
+为这个域名注册 GitHub OAuth App，回调地址设为 `https://wa2.kisaki.love/api/cloud-save/v1/auth/callback`。通过 `wrangler secret put` 设置 `GITHUB_OAUTH_CLIENT_ID`、`GITHUB_OAUTH_CLIENT_SECRET` 和至少 32 随机字节编码而成的 `CLOUD_SAVE_SESSION_SECRET`。本地调试在忽略的 `.dev.vars` 或外部 `--env-file` 中设置这些值。密码使用带盐 scrypt，生产部署使用具备足够 CPU 配额的 Workers 计划。 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) · [Workers CPU 限额](https://developers.cloudflare.com/workers/platform/limits/)
+
+组件测试可以用 `node --test tests/web_cloud*.test.mjs tests/web_save*.test.mjs` 运行。浏览器联调脚本 `tests/web_cloud_browser.mjs` 接收回环地址上的临时 Worker，需要预先应用本地迁移并提供合成的 `fixture` 测试账号。它只操作启动页和临时 OPFS。
 
 ## 构建游戏目标
 

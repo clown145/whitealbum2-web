@@ -60,6 +60,8 @@
 **/.git/
 **/.env
 **/.env.*
+**/.dev.vars
+**/.dev.vars.*
 **/local.properties
 **/.DS_Store
 **/Thumbs.db

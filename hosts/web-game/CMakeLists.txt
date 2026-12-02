@@ -61,11 +61,11 @@ foreach(asset IN LISTS app_assets)
     string(APPEND site_rules "\n!${asset}")
 endforeach()
 file(CONFIGURE OUTPUT "${site}/.assetsignore" CONTENT "${site_rules}\n" @ONLY)
-foreach(asset IN ITEMS game.mjs game.css launcher-text.mjs language-picker.mjs save-manager.mjs winter-studio.webp
+foreach(asset IN ITEMS game.mjs game.css launcher-text.mjs language-picker.mjs save-manager.mjs cloud-save-client.mjs cloud-save-ui.mjs cloud-save-text.mjs winter-studio.webp
         ${app_assets})
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
-foreach(asset IN ITEMS save-transfer.mjs save-zip.mjs save-lock.mjs game-language.mjs widget-labels.mjs remote-pak.mjs startup-bundles.mjs bgm-read-ahead.mjs kcap-read-ahead.mjs opfs-cache.mjs story-prediction.mjs prefetch-assets.mjs story-prefetch.mjs browser-widgets.mjs game-viewport.mjs window-menu.mjs audio-device.mjs audio-processor.mjs)
+foreach(asset IN ITEMS save-transfer.mjs save-zip.mjs save-lock.mjs cloud-save-merge.mjs game-language.mjs widget-labels.mjs remote-pak.mjs startup-bundles.mjs bgm-read-ahead.mjs kcap-read-ahead.mjs opfs-cache.mjs story-prediction.mjs prefetch-assets.mjs story-prefetch.mjs browser-widgets.mjs game-viewport.mjs window-menu.mjs audio-device.mjs audio-processor.mjs)
     configure_file("${root}/platform/web/${asset}" "${site}/${asset}" COPYONLY)
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/config/release.json")

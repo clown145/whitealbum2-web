@@ -1,3 +1,6 @@
+import { cloudAuth, cloudSession, purgeCloudAuth } from './cloud-auth.mjs';
+import { cloudRepository, cleanupCloudRepository } from './cloud-repository.mjs';
+
 // Only change this pin after publishing a manifest whose object URLs also
 // contain immutable Hub commits. No Hub credentials are needed.
 const defaultRevision = 'bb7f10acd4457edad6796eaed65d3cc5127f95d2';
@@ -8,12 +11,35 @@ const maxManifestBytes = 512 * 1024;
 const maxRangeBytes = 16 * 1024 * 1024;
 const maxWholeBytes = 1024 * 1024;
 const immutable = 'public, max-age=31536000, immutable, no-transform';
+const cloudPath = '/api/cloud-save/v1';
 const isolation = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
   'Cross-Origin-Resource-Policy': 'same-origin',
   'X-Content-Type-Options': 'nosniff',
 };
+
+async function cloudFetch(request, env, path) {
+  const error = (status, code) => Response.json({ error: code }, { status });
+  let response;
+  try {
+    if (!env.CLOUD_SAVE_DB || !env.CLOUD_SAVE_BUCKET) response = error(503, 'not-configured');
+    else if (path.startsWith('/auth/')) response = await cloudAuth(request, env, path);
+    else {
+      const user = await cloudSession(request, env);
+      if (!user) response = error(401, 'unauthorized');
+      else if (request.headers.get('X-WA2-Cloud-Account') !== user.id) response = error(409, 'account-changed');
+      else response = await cloudRepository(request, env, path, user);
+    }
+  } catch {
+    response = error(503, 'cloud-unavailable');
+  }
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(isolation)) headers.set(key, value);
+  headers.set('Cache-Control', 'private, no-store');
+  headers.set('Referrer-Policy', 'no-referrer');
+  return new Response(response.body, { status: response.status, headers });
+}
 
 function failure(status, reason, extra) {
   return new Response(null, {
@@ -250,6 +276,7 @@ export function createWorker(
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
+      if (url.pathname.startsWith(cloudPath + '/')) return cloudFetch(request, env, url.pathname.slice(cloudPath.length));
       if (!url.pathname.startsWith('/assets/')) {
         const asset = await env.ASSETS.fetch(request);
         const headers = new Headers(asset.headers);
@@ -371,4 +398,9 @@ export function createWorker(
   };
 }
 
-export default createWorker();
+export default {
+  ...createWorker(),
+  async scheduled(_controller, env) {
+    await Promise.all([purgeCloudAuth(env), cleanupCloudRepository(env)]);
+  },
+};
