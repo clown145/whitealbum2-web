@@ -5,7 +5,8 @@ export function installStageControls(stage, canvas, getCopy, requestClose) {
     const gameRightClick = installGameViewport(stage, canvas);
     const dock = byId('menu-dock'), panel = byId('menu-panel'), toggle = byId('menu-toggle');
     const dismiss = byId('menu-dismiss');
-    const fullscreenButton = byId('toggle-fullscreen'), muteBackground = byId('mute-background');
+    const fullscreenButton = byId('toggle-fullscreen'), portraitHint = byId('portrait-hint');
+    const muteBackground = byId('mute-background');
     const mutePreference = 'wa2-mute-background';
     try { muteBackground.checked = localStorage.getItem(mutePreference) === '1'; } catch { /* Optional preference. */ }
     let closeTimer, menuInput;
@@ -26,10 +27,13 @@ export function installStageControls(stage, canvas, getCopy, requestClose) {
         if (restore && !stage.hidden && !document.querySelector('dialog[open]')) canvas.focus({ preventScroll: true });
     }
     function renderFullscreen({fullscreen, supported}) {
+        const copy = getCopy();
         fullscreenButton.hidden = !supported;
-        const label = getCopy()[fullscreen ? 'exitFullscreen' : 'enterFullscreen'];
+        const label = copy[fullscreen ? 'exitFullscreen' : 'enterFullscreen'];
         byId('fullscreen-label').textContent = label;
         fullscreenButton.title = label;
+        portraitHint.textContent = supported ? copy.portraitFullscreenHint : copy.portraitMenuHint;
+        portraitHint.hidden = fullscreen;
     }
     const submenuOpen = () => panel.querySelector('details[open]') !== null;
     function closeAfterLeave() {

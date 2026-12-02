@@ -422,17 +422,20 @@ try {
     assert.deepEqual(await page.locator('#game-menus nav > details > summary').allTextContents(),
         ['画面設定','環境設定','システム']);
     assert.equal(await page.locator('nav button').count(), 3);
-    const fullscreen = page.locator('#toggle-fullscreen');
+    const fullscreen = page.locator('#toggle-fullscreen'), portraitHint = page.locator('#portrait-hint');
     const supportsFullscreen = await page.evaluate(() => document.fullscreenEnabled ?? document.webkitFullscreenEnabled);
     if (supportsFullscreen) {
         assert.equal(await fullscreen.textContent(), '全画面');
+        assert.equal(await portraitHint.textContent(), '画面の上端をタップし、「画面設定」で全画面に切り替えられます。');
         await fullscreen.click();
         await page.waitForFunction(() => (document.fullscreenElement || document.webkitFullscreenElement)?.id === 'stage');
         assert.equal(await fullscreen.textContent(), '全画面を終了');
+        assert(await portraitHint.evaluate(el => el.hidden));
         await page.evaluate(() => window.fixture.wa2HostEvent('menu-bar','show'));
         await fullscreen.click();
         await page.waitForFunction(() => !(document.fullscreenElement || document.webkitFullscreenElement));
         assert.equal(await fullscreen.textContent(), '全画面');
+        assert(!await portraitHint.evaluate(el => el.hidden));
         await page.evaluate(() => window.fixture.wa2HostEvent('menu-bar','show'));
     } else assert(await fullscreen.isHidden());
     const mute = page.getByRole('checkbox', {name:'バックグラウンドで消音'});

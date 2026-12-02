@@ -11,7 +11,7 @@
     display: grid;
     place-items: center;
     color: var(--ink);
-    background: var(--night-950);
+    background: #000;
     overflow: hidden;
     overscroll-behavior: none;
   }
@@ -19,6 +19,8 @@
   @supports (height: 100dvh) {
     #stage { --stage-height: 100dvh; }
   }
+
+  #stage::backdrop { background: #000; }
 
   /* SDL maps input through the box of the visible 16:9 picture. */
   #canvas {
@@ -32,7 +34,7 @@
     -webkit-touch-callout: none;
   }
 
-  #rotate-hint, #touch-secondary { display: none; }
+  #portrait-hint, #touch-secondary { display: none; }
 
   #menu-dismiss {
     @apply absolute inset-0 size-full border-0 bg-transparent;
@@ -252,14 +254,15 @@
   }
 
   @media (hover: none) and (max-width: 48rem) and (max-aspect-ratio: 4/5) {
-    #rotate-hint {
+    #portrait-hint {
       display: block;
       position: absolute;
-      inset: calc(var(--safe-top) + (var(--playable-height) + var(--picture-width) * 9 / 16) / 2 + 1rem)
+      inset: calc(var(--safe-top) + (var(--playable-height) + var(--picture-width) * 9 / 16) / 2 + 1.25rem)
         var(--safe-right) auto var(--safe-left);
+      padding-inline: 1rem;
       text-align: center;
-      font-size: .8rem;
-      color: var(--muted);
+      font-size: .75rem;
+      color: #858585;
       pointer-events: none;
     }
   }

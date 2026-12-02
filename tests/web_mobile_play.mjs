@@ -36,7 +36,7 @@ async function twoFingerGesture(page, a, b, finish) {
 // Uses the layout test's synthetic host, never the game module or any game data.
 export async function checkMobilePlay(page) {
     const canvas = page.locator('#canvas'), stage = page.locator('#stage');
-    const edge = page.locator('#menu-toggle'), hint = page.locator('#rotate-hint');
+    const edge = page.locator('#menu-toggle'), hint = page.locator('#portrait-hint');
     const insets = async (top, right, bottom, left) => stage.evaluate((el, values) => {
         ['top','right','bottom','left'].forEach((name, i) => el.style.setProperty('--safe-' + name, values[i] + 'px'));
     }, [top,right,bottom,left]);
@@ -47,6 +47,9 @@ export async function checkMobilePlay(page) {
     near(box.y,47 + (844-47-34-box.height)/2);
     assert(await hint.isVisible());
     assert((await hint.boundingBox()).y >= box.y+box.height);
+    assert.equal(await hint.textContent(), '画面の上端をタップするとゲームメニューが開きます。');
+    assert.equal(await stage.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
+    assert.equal(await hint.evaluate(el => getComputedStyle(el).color), 'rgb(133, 133, 133)');
     await canvas.evaluate(el => {
         window.touchTrace = []; window.mouseTrace = [];
         for (const type of ['touchstart','touchmove','touchend','touchcancel']) el.addEventListener(type, e => {
