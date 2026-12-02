@@ -5,10 +5,17 @@ export function installStageControls(stage, canvas, getCopy, requestClose) {
     const gameRightClick = installGameViewport(stage, canvas);
     const dock = byId('menu-dock'), panel = byId('menu-panel'), toggle = byId('menu-toggle');
     const dismiss = byId('menu-dismiss');
+    const rightClickButton = byId('touch-secondary');
     const fullscreenButton = byId('toggle-fullscreen'), portraitHint = byId('portrait-hint');
+    const muteButton = byId('toggle-mute');
     const muteBackground = byId('mute-background');
-    const mutePreference = 'wa2-mute-background';
-    try { muteBackground.checked = localStorage.getItem(mutePreference) === '1'; } catch { /* Optional preference. */ }
+    const mutePreference = 'wa2-muted', backgroundPreference = 'wa2-mute-background';
+    let muted = false;
+    try {
+        muted = localStorage.getItem(mutePreference) === '1';
+        muteBackground.checked = localStorage.getItem(backgroundPreference) === '1';
+    } catch { /* Optional preferences. */ }
+    muteButton.setAttribute('aria-pressed', String(muted));
     let closeTimer, menuInput;
     function cancelClose() { clearTimeout(closeTimer); closeTimer = undefined; }
     function openMenu(input) {
@@ -88,7 +95,7 @@ export function installStageControls(stage, canvas, getCopy, requestClose) {
         else if (event.target !== dismiss && !dock.contains(event.target)) closeMenu(false);
     }, { capture: true });
     dismiss.addEventListener('click', () => closeMenu(true));
-    byId('touch-secondary').addEventListener('click', () => { closeMenu(true); gameRightClick(); });
+    rightClickButton.addEventListener('click', () => { closeMenu(true); gameRightClick(); });
     dock.addEventListener('wa2-menu-command', () => closeMenu(true));
     dock.addEventListener('focusout', event => {
         if (event.relatedTarget && !dock.contains(event.relatedTarget)) closeMenu(false);
@@ -115,11 +122,19 @@ export function installStageControls(stage, canvas, getCopy, requestClose) {
         if (detail === 'hide' && !panel.hidden && menuInput === 'native') closeMenu();
     }
 
-    function bindSession(windowMenu, output, signal) {
-        const updateMute = () => output.setMuted(muteBackground.checked && document.hidden);
+    function bindSession(windowMenu, output, resumeAudio, signal) {
+        const updateMute = () => output.setMuted(muted || (muteBackground.checked && document.hidden));
+        muteButton.addEventListener('click', () => {
+            muted = !muted;
+            muteButton.setAttribute('aria-pressed', String(muted));
+            updateMute();
+            if (!muted) resumeAudio();
+            try { localStorage.setItem(mutePreference, muted ? '1' : '0'); } catch { /* Optional preference. */ }
+            if (menuInput === 'touch') closeMenu(true);
+        }, {signal});
         muteBackground.addEventListener('change', () => {
             updateMute();
-            try { localStorage.setItem(mutePreference, muteBackground.checked ? '1' : '0'); } catch { /* Optional preference. */ }
+            try { localStorage.setItem(backgroundPreference, muteBackground.checked ? '1' : '0'); } catch { /* Optional preference. */ }
             if (menuInput === 'touch') closeMenu(true);
         }, {signal});
         fullscreenButton.addEventListener('click', () => {
@@ -129,5 +144,7 @@ export function installStageControls(stage, canvas, getCopy, requestClose) {
         return updateMute;
     }
 
-    return { closeMenu, renderFullscreen, handleMenuBar, bindSession };
+    function setRightClickReady(ready) { rightClickButton.disabled = !ready; }
+
+    return { closeMenu, renderFullscreen, handleMenuBar, bindSession, setRightClickReady };
 }

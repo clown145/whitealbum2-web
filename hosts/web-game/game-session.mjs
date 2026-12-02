@@ -127,6 +127,7 @@ export function installGameSession({
             const audioClosed = audio && audio.state !== 'closed' ? audio.close().catch(() => {}) : Promise.resolve();
             widgets?.dispose();
             liveWidgets = undefined;
+            controls.setRightClickReady(false);
             controls.closeMenu(false);
             hideStartupPhase();
             stage.hidden = true;
@@ -203,7 +204,7 @@ export function installGameSession({
             }, tag);
             controls.renderFullscreen(windowMenu.state());
             const {signal} = sessionEvents;
-            const updateMute = controls.bindSession(windowMenu, output, signal);
+            const updateMute = controls.bindSession(windowMenu, output, resumeAudio, signal);
             document.addEventListener('visibilitychange', () => {
                 prefetch?.setVisible(!document.hidden);
                 updateMute();
@@ -231,7 +232,15 @@ export function installGameSession({
             await createGame({
                 canvas, wa2Audio: output,
                 arguments: ['--language', tag],
-                wa2Widgets: widgets, wa2Files: files.map(({ path, size }) => ({ path, size })),
+                wa2Widgets: {
+                    ...widgets,
+                    parent(owner) {
+                        widgets.parent(owner);
+                        // SDL installs its canvas listeners before it registers the guest window.
+                        controls.setRightClickReady(Boolean(owner) && !sessionEnded);
+                    },
+                },
+                wa2Files: files.map(({ path, size }) => ({ path, size })),
                 wa2CloudCaptureEnabled: cloudAuto ? () => cloudAuto.capturesEnabled() : undefined,
                 wa2SavePublished: cloudAuto ? (path, bytes) => { void cloudAuto.publish(path,bytes); } : undefined,
                 wa2StoryPosition: prefetch ? position => prefetch.position(position) : undefined,

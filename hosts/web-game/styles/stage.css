@@ -142,9 +142,12 @@
     @apply absolute inset-0 size-full opacity-0;
     cursor: pointer;
   }
-  .mute-slash { visibility: hidden; }
-  #background-audio:has(input:checked) .mute-slash { visibility: visible; }
-  #background-audio:has(input:checked) { color: var(--accent); background: var(--subtle); }
+  #toggle-mute .mute-cross, #toggle-mute[aria-pressed=true] .sound-waves { visibility: hidden; }
+  #toggle-mute[aria-pressed=true] .mute-cross { visibility: visible; }
+  #menu-dock #toggle-mute[aria-pressed=true], #background-audio:has(input:checked) {
+    color: var(--accent);
+    background: var(--subtle);
+  }
   #background-audio:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 3px; }
   .background-audio-state {
     width: .425rem;

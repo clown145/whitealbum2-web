@@ -438,8 +438,10 @@ try {
         assert(!await portraitHint.evaluate(el => el.hidden));
         await page.evaluate(() => window.fixture.wa2HostEvent('menu-bar','show'));
     } else assert(await fullscreen.isHidden());
-    const mute = page.getByRole('checkbox', {name:'バックグラウンドで消音'});
-    assert(!await mute.isChecked());
+    const mute = page.getByRole('button', {name:'消音', exact:true});
+    const backgroundMute = page.getByRole('checkbox', {name:'バックグラウンドで消音'});
+    assert.equal(await mute.getAttribute('aria-pressed'), 'false');
+    assert(!await backgroundMute.isChecked());
     const gain = () => page.evaluate(() => window.fixtureGain.gain.value);
     const setVisibility = hidden => page.evaluate(value => {
         if (value === null) delete document.hidden;
@@ -448,17 +450,30 @@ try {
     }, hidden);
     assert.equal(await gain(), 1);
     assert.deepEqual(await page.evaluate(() => window.fixtureWakeLock), {requests:['screen'], held:1});
-    await setVisibility(true);
-    assert.equal(await gain(), 1);
-    assert.equal(await page.evaluate(() => window.fixtureWakeLock.held), 0);
-    await mute.check();
+    await mute.click();
+    assert.equal(await mute.getAttribute('aria-pressed'), 'true');
     assert.equal(await gain(), 0);
     assert.deepEqual(await page.evaluate(() => window.fixtureGain.gain.target), [0,2.5,.018]);
+    assert(await mute.locator('.mute-cross').isVisible());
+    assert(!await mute.locator('.sound-waves').isVisible());
+    await setVisibility(true);
+    assert.equal(await gain(), 0);
+    await setVisibility(false);
+    assert.equal(await gain(), 0);
+    await mute.press('Space');
+    assert.equal(await mute.getAttribute('aria-pressed'), 'false');
+    assert.equal(await gain(), 1);
+    assert(await mute.locator('.sound-waves').isVisible());
+    await backgroundMute.check();
+    assert.equal(await gain(), 1);
+    await setVisibility(true);
+    assert.equal(await page.evaluate(() => window.fixtureWakeLock.held), 0);
+    assert.equal(await gain(), 0);
     await page.evaluate(() => { window.fixtureAudio.state = 'interrupted'; });
     await setVisibility(false);
     assert.equal(await gain(), 1);
     assert.deepEqual(await page.evaluate(() => window.fixtureGain.gain.target), [1,2.5,.018]);
-    assert.deepEqual(await page.evaluate(() => window.fixtureWakeLock), {requests:['screen','screen'], held:1});
+    assert.deepEqual(await page.evaluate(() => window.fixtureWakeLock), {requests:['screen','screen','screen'], held:1});
     assert.deepEqual(await page.evaluate(() => [window.fixtureAudio.state, window.fixtureAudio.resumeAttempts]), ['running',2]);
     await setVisibility(true);
     await page.evaluate(() => Object.assign(window.fixtureAudio,{state:'suspended',blockResume:true}));
@@ -510,6 +525,7 @@ try {
     await page.keyboard.press('Escape');
     assert(await page.locator('#canvas').evaluate(node => node === document.activeElement));
     await openByKeyboard();
+    await mute.click();
     await page.getByRole('button', {name:'起動設定に戻る', exact:true}).click();
     await nativeBar(page,'show');
     assert(!await desktopPanel.isVisible());
@@ -524,6 +540,8 @@ try {
     assert.equal(await unloadProtected(page), false);
     assert.equal(await page.evaluate(() => localStorage.getItem('wa2-mute-background')), '1');
     assert(await page.locator('#mute-background').isChecked());
+    assert.equal(await page.evaluate(() => localStorage.getItem('wa2-muted')), '1');
+    assert.equal(await page.locator('#toggle-mute').getAttribute('aria-pressed'), 'true');
     assert.equal(await languageValue(page),'ja-JP');
     assert.equal(await page.locator('html').getAttribute('lang'),'ja-JP');
     assert(await peerTransfer());
@@ -538,6 +556,10 @@ try {
     assert(preferenceWrites.some(([key]) => key === 'wa2-language'));
     assert(!JSON.stringify(preferenceWrites).includes('private'));
     assert(!JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes('private'));
+    await start.click();
+    await page.waitForFunction(() => !!window.fixture);
+    assert.equal(await gain(), 0);
+    await page.close();
 
     const japanese = await pageFor({locale:'ja-JP', viewport:{width:960,height:640}});
     await japanese.goto(url);
@@ -563,6 +585,9 @@ try {
     const touch = await pageFor({ locale:'ja-JP', viewport:{width:390,height:844}, deviceScaleFactor:2,
         hasTouch:true, isMobile:true, reducedMotion:'reduce' });
     await touch.addInitScript(() => Object.defineProperty(document, 'fullscreenEnabled', {value:false}));
+    await touch.route('**/wa2-game.mjs', route => route.fulfill({contentType:'text/javascript', body:fakeModule.replace(
+        '    ui.parent(1);', '    await new Promise(resolve => window.releaseFixtureParent = resolve);\n    ui.parent(1);'
+    )}));
     await touch.goto(url);
     await touch.getByRole('button', {name:'ゲームを始める'}).waitFor();
     assert.equal(await touch.evaluate(() => localStorage.getItem('wa2-language')),null);
@@ -591,12 +616,18 @@ try {
     await touch.locator('#close-saves').tap();
     await touch.locator('#save-manager').waitFor({state:'hidden'});
     await touch.locator('#start-game').tap();
-    await touch.waitForFunction(() => !!window.fixture);
+    await touch.waitForFunction(() => !!window.releaseFixtureParent);
     assert.deepEqual(await touch.evaluate(() => window.fixture.arguments), ['--language', 'ja-JP']);
     assert.equal(manifestRequests.at(-1),'/assets/manifest.json');
     assert(!await touch.locator('#touch-menu-hint').isVisible());
     const panel = touch.locator('#menu-panel'), title = panel.locator('nav > details > summary');
     assert(await panel.isHidden());
+    await touch.touchscreen.tap(150,3);
+    assert(await touch.locator('#touch-secondary').isVisible());
+    assert(await touch.locator('#touch-secondary').isDisabled());
+    await touch.evaluate(() => window.releaseFixtureParent());
+    assert(await touch.locator('#touch-secondary').isEnabled());
+    await touch.locator('#menu-dismiss').evaluate(button => button.click());
     for (const width of [320,390]) {
         await touch.setViewportSize({width,height:844});
         assert(await touch.locator('#menu-toggle').evaluate(el => getComputedStyle(el).opacity === '0'));
@@ -621,6 +652,16 @@ try {
     await touch.locator('#background-audio').tap();
     assert(await touch.locator('#mute-background').isChecked());
     assert(await panel.isHidden());
+    for (const muted of [true,false]) {
+        await touch.touchscreen.tap(150,3);
+        const mute = touch.locator('#toggle-mute');
+        const target = await mute.boundingBox();
+        assert(target.width >= 44 && target.height >= 44);
+        await mute.tap();
+        assert.equal(await mute.getAttribute('aria-pressed'), String(muted));
+        assert.equal(await touch.evaluate(() => window.fixtureGain.gain.value), muted ? 0 : 1);
+        assert(await panel.isHidden());
+    }
     await touch.touchscreen.tap(150,3);
     await nativeBar(touch,'show'); await nativeBar(touch,'hide');
     assert(await panel.isVisible());
@@ -760,7 +801,7 @@ try {
     assert.match(await boot.locator('#launch-notice').textContent(), /タイムアウト/);
     assert(!(await boot.evaluate(() => !!window.fixture)));
     assert.deepEqual(optionalRequests, [], 'The default site must not fetch cloud APIs or startup files');
-    console.log('Passed localized launch and menus, responsive fit, fullscreen shortcut, unload protection, background mute, OPFS exit and mobile gestures.');
+    console.log('Passed localized launch and menus, responsive fit, fullscreen shortcut, unload protection, manual and background mute, OPFS exit and mobile gestures.');
 } finally {
     await browser?.close();
     for (const context of persistentContexts) await context.close();
