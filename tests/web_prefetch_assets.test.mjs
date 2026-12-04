@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPrefetchResolver, uiPrefetchCandidates } from '../platform/web/prefetch-assets.mjs';
+import { createPrefetchResolver, decodeScript, uiPrefetchCandidates } from '../platform/web/prefetch-assets.mjs';
 
 function archive(entries, lac = false) {
     const start = lac ? 8 : 16, stride = lac ? 40 : 44;
@@ -71,6 +71,126 @@ test('localized KCAP markers scope duplicate image names before the original ima
     const patch = archive([['tile.tga', 15]]);
     assert.deepEqual(await fixture({ ...files, 'patch.pak': patch }, 'en-US').resolve({ group: 'grp', name: 'tile.tga' }),
         expected('patch.pak', patch, 0));
+});
+
+test('script lookup follows loose, patch and selected-language aliases in the original scopes', async () => {
+    const zh = archive([['1001.bnr', 8, 1], ['1002.txt', 7], ['1004.bnr', 13]]);
+    const ja = archive([['1001.bnr', 12], ['1002.txt', 8]]);
+    const patch = archive([['1002.txt', 6]]);
+    const icPatch = archive([['1001.bnr', 7]]);
+    const ic = archive([['1004.bnr', 9]]);
+    const files = { 'ck-gal.pak': zh, 'script.pak': ja, 'patch.pak': patch, 'IC/patch.pak': icPatch, 'IC/ck-gal.pak': ic,
+        'ck-gal/1003.txt': { bytes: Buffer.alloc(3), end: 0 }, 'script/1003.txt': { bytes: Buffer.alloc(4), end: 0 } };
+    const { scriptRange } = fixture(files, 'zh-CN');
+    assert.deepEqual(await scriptRange('1001', 'script', 'bnr'), { ...expected('ck-gal.pak', zh, 0), compressed: true });
+    assert.deepEqual(await scriptRange('1002', 'ck-gal', 'txt'), { ...expected('patch.pak', patch, 0), compressed: false });
+    assert.deepEqual(await scriptRange('1003', 'script', 'txt'), { path: 'ck-gal/1003.txt', offset: 0, length: 3, compressed: false });
+    assert.deepEqual(await scriptRange('1004', 'IC\\CK-GAL', 'bnr'), { ...expected('ck-gal.pak', zh, 2), compressed: false });
+    assert.deepEqual(await scriptRange('1001', { group: 'ck-gal', directory: 'IC' }, 'bnr'),
+        { ...expected('IC/patch.pak', icPatch, 0), compressed: false });
+    assert.equal(await scriptRange('1004', 'IC/script', 'bnr'), null, 'absent logical IC bank should not create an alias');
+    assert.equal(await scriptRange('1003', 'IC/ck-gal', 'txt'), null, 'root loose files must not leak into IC');
+    const japanese = fixture(files, 'ja-JP').scriptRange;
+    assert.deepEqual(await japanese('1001', 'ck-gal', 'bnr'), { ...expected('script.pak', ja, 0), compressed: false });
+    assert.deepEqual(await japanese('1003', 'ck-gal', 'txt'), { path: 'script/1003.txt', offset: 0, length: 4, compressed: false });
+});
+
+test('English and Ukrainian script scopes keep their original root and IC fallbacks', async () => {
+    const base = archive([['1001.bnr', 8], ['1002.txt', 18]]);
+    const ic = archive([['1002.txt', 20], ['1003.txt', 21]]);
+    const en = archive([['bak', 0], ['1001.bnr', 5], ['script', 0], ['1001.bnr', 9, 1]]);
+    const ua = archive([['script', 0], ['1001.bnr', 14], ['1005.txt', 15], ['ic/script', 0], ['1001.bnr', 16]]);
+    const files = { 'script.pak': base, 'IC/script.pak': ic, 'en.pak': en, 'ua.pak': ua,
+        'script/1004.txt': { bytes: Buffer.alloc(4), end: 0 }, 'en/1004.txt': { bytes: Buffer.alloc(5), end: 0 },
+        'ua/1004.txt': { bytes: Buffer.alloc(6), end: 0 } };
+    const english = fixture(files, 'en-US').scriptRange;
+    for (const group of ['ck-gal', 'IC/ck-gal']) {
+        assert.deepEqual(await english('1001', group, 'bnr'), { ...expected('en.pak', en, 3), compressed: true });
+    }
+    assert.deepEqual(await english('1002', 'script', 'txt'), { ...expected('script.pak', base, 1), compressed: false });
+    assert.deepEqual(await english('1002', 'IC/script', 'txt'), { ...expected('IC/script.pak', ic, 0), compressed: false });
+    assert.deepEqual(await english('1003', 'ck-gal', 'txt'), { ...expected('IC/script.pak', ic, 1), compressed: false });
+    assert.deepEqual(await english('1004', 'ck-gal', 'txt'), { path: 'script/1004.txt', offset: 0, length: 4, compressed: false });
+
+    const ukrainian = fixture(files, 'uk-UA').scriptRange;
+    assert.deepEqual(await ukrainian('1001', 'ck-gal', 'bnr'), { ...expected('ua.pak', ua, 1), compressed: false });
+    assert.deepEqual(await ukrainian('1001', 'IC/script', 'bnr'), { ...expected('ua.pak', ua, 4), compressed: false });
+    assert.equal(await ukrainian('1005', 'IC/script', 'txt'), null);
+    assert.deepEqual(await ukrainian('1003', 'IC/script', 'txt'), { ...expected('IC/script.pak', ic, 1), compressed: false });
+    const fallbackFiles = { ...files };
+    delete fallbackFiles['ua.pak'];
+    delete fallbackFiles['script/1004.txt'];
+    const fallback = fixture(fallbackFiles, 'uk-UA');
+    assert.deepEqual(await fallback.scriptRange('1001', 'IC/script', 'bnr'), { ...expected('en.pak', en, 3), compressed: true });
+    assert.deepEqual(await fallback.scriptRange('1004', 'ck-gal', 'txt'), { path: 'ua/1004.txt', offset: 0, length: 6, compressed: false });
+    const unsplit = fixture({ ...files, 'ua.pak': archive([['script', 0], ['1001.bnr', 14]]) }, 'uk-UA');
+    await assert.rejects(unsplit.scriptRange('1001', 'IC/script', 'bnr'), /Invalid prefetch archive directory/);
+});
+
+test('script lookup skips unknown paths and uses the per-call reader for all uncached directories', async () => {
+    const script = archive([['1001.bnr', 10], ['1001.txt', 11]]);
+    const voice = archive([['1002_0000_10.ogg', 6]], true);
+    const files = { 'ck-gal.pak': script, 'voice.pak': voice };
+    const { scriptRange, resolve, peek, reads } = fixture(files);
+    const controller = new AbortController();
+    const charged = [];
+    const readRange = async (path, offset, length, signal, picture, member) => {
+        assert.equal(signal, controller.signal);
+        assert.equal(picture, false);
+        assert.ok(offset + length <= files[path].end);
+        charged.push({ path, offset, length, member });
+        return files[path].bytes.subarray(offset, offset + length);
+    };
+    assert.equal(await scriptRange('../1001', 'script', 'bnr', controller.signal, readRange), null);
+    assert.equal(await scriptRange('1001', 'script', 'bmp', controller.signal, readRange), null);
+    assert.equal(await scriptRange('1001', 'other', 'bnr', controller.signal, readRange), null);
+    assert.equal(await scriptRange('1001', { group: 'ck-gal', directory: 'other' }, 'bnr', controller.signal, readRange), null);
+    assert.equal(charged.length, 0);
+    const asset = { group: 'voice', name: '1002_0000_10.ogg' };
+    assert.equal(await peek(asset, controller.signal), undefined);
+    assert.deepEqual(await scriptRange('1001', 'ck-gal', 'bnr', controller.signal, readRange),
+        { ...expected('ck-gal.pak', script, 0), compressed: false });
+    assert.deepEqual(await scriptRange('1001', 'ck-gal', 'txt', controller.signal, readRange),
+        { ...expected('ck-gal.pak', script, 1), compressed: false });
+    assert.deepEqual(await resolve(asset, controller.signal, readRange), expected('voice.pak', voice, 0));
+    assert.deepEqual(charged.map(({ path, offset, member }) => [path, offset, member]),
+        [['ck-gal.pak', 0, false], ['ck-gal.pak', 16, true], ['voice.pak', 0, false], ['voice.pak', 8, true]]);
+    controller.abort();
+    await assert.rejects(scriptRange('1001', 'ck-gal', 'bnr', controller.signal, readRange), { name: 'AbortError' });
+    assert.equal(reads.length, 0);
+});
+
+test('KCAP script decoding handles literals, matches and both headers, rejecting unsafe streams', () => {
+    function packed(expanded, tokens, countPrefix = true) {
+        const bytes = Buffer.alloc(8 + tokens.length);
+        bytes.writeUInt32LE(countPrefix ? bytes.length : tokens.length, 0);
+        bytes.writeUInt32LE(expanded, 4);
+        bytes.set(tokens, 8);
+        return bytes;
+    }
+    const decode = bytes => decodeScript({ compressed: true, length: bytes.length }, bytes, 'bnr');
+    assert.deepEqual(Buffer.from(decode(packed(6, [3, 65, 66, 0xee, 0xf1]))), Buffer.from('ABABAB'));
+    assert.deepEqual(Buffer.from(decode(packed(3, [0, 0, 0], false))), Buffer.from('   '));
+    const original = Buffer.from([0x81, 0x5c, 0, 0]);
+    assert.equal(decodeScript({ compressed: false, length: original.length }, original, 'txt'), original);
+    assert.throws(() => decodeScript({ compressed: false, length: 2 }, original, 'txt'), /stored script range/);
+    assert.throws(() => decode(packed(4 * 1024 * 1024 + 1, [1, 65])), /prediction size limit/);
+    assert.throws(() => decode(packed(3, [0, 0xee, 0xf0])), /dictionary tail/);
+    assert.throws(() => decode(packed(3, [0, 0])), /Truncated/);
+    assert.throws(() => decode(packed(2, [0, 0, 0])), /declared length/);
+    assert.throws(() => decode(packed(1, [1, 65, 66])), /trailing input/);
+    const badLength = packed(1, [1, 65]);
+    badLength.writeUInt32LE(1, 0);
+    assert.throws(() => decode(badLength), /stored length mismatch/);
+});
+
+test('ambiguous script names block speculative lookup without masking ordinary assets', async () => {
+    const patch = archive([['1001.bnr', 10], ['1001.BNR', 12], ['picture.tga', 16]]);
+    const fallback = archive([['1001.bnr', 6]]);
+    const { scriptRange, resolve, reads } = fixture({ 'patch.pak': patch, 'ck-gal.pak': fallback });
+    await assert.rejects(scriptRange('1001', 'ck-gal', 'bnr'), /Invalid prefetch archive directory/);
+    assert.deepEqual(await resolve({ group: 'grp', name: 'picture.tga' }), expected('patch.pak', patch, 2));
+    assert.ok(reads.every(read => read.path === 'patch.pak'));
 });
 
 test('audio resolves the actual root or IC bank, including WAV effects and split music introductions', async () => {

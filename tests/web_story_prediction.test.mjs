@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { predictStory } from '../platform/web/story-prediction.mjs';
+import { predictStory, scanStory } from '../platform/web/story-prediction.mjs';
 
 const integer = n => [5, 3, n];
 const variable = n => [1, n];
@@ -11,7 +11,13 @@ const message = () => call(131, text(0), 1, 1);
 const voice = (line, speaker = 12) => call(138, speaker, 256, 0, 0, line);
 
 function program(...instructions) {
-    const words = [0x5243534c, 20, 1, 0, 20, ...instructions.flat()];
+    return withLabels([[0, 0]], ...instructions);
+}
+
+function withLabels(labels, ...instructions) {
+    const firstInstruction = 12 + 8 * labels.length;
+    const labelsAndOffsets = labels.flatMap(([id, words]) => [id, firstInstruction + 4 * words]);
+    const words = [0x5243534c, 20, labels.length, ...labelsAndOffsets, ...instructions.flat()];
     const bytes = Buffer.alloc(words.length * 4);
     words.forEach((word, n) => bytes.writeUInt32LE(word >>> 0, n * 4));
     return bytes;
@@ -29,7 +35,17 @@ test('exact voice identity on multiple channels and ten-message upper bound', ()
     assert.equal(hits[1].channel, 2);
     assert.deepEqual(hits.map(h => h.line), Array.from({ length: 10 }, (_, i) => i + 1));
     assert.deepEqual(predict(bytes, { maxLines: 5 }), hits.slice(0, 5));
-    assert.deepEqual(predict(bytes, { maxLines: 100 }), hits);
+    assert.deepEqual(predict(bytes, { maxLines: 100 }).slice(0, 10), hits);
+});
+
+test('explicit horizons count globally through line forty while the default stays ten', () => {
+    const bytes = program(...Array.from({ length: 44 }, (_, id) => [call(164, id, 256), message()]).flat());
+    assert.equal(predict(bytes).length, 10);
+    const scan = state => scanStory({ bytes, offset: 20, ...state });
+    assert.deepEqual(scan({ firstLine: 37, maxLines: 50 }).hints.map(h => [h.line, h.id]),
+        [[37, 0], [38, 1], [39, 2], [40, 3]]);
+    assert.deepEqual(scan({ firstLine: 41, maxLines: 100 }), { hints: [], next: null });
+    assert.equal(scan({ maxLines: 100 }).hints.length, 40);
 });
 
 test('silent dialogue counts toward horizon and independently known resources survive dynamic operands', () => {
@@ -82,6 +98,58 @@ test('flow transfers, unknown handlers and side effects halt before unrelated as
     assert.deepEqual(predict(largeStack), []);
     const manyAssets = program(...Array.from({ length: 100 }, () => call(164, 2, 256)));
     assert.equal(predict(manyAssets).length, 64);
+});
+
+test('direct jumps preserve static arguments, skip unreachable code and visit a loop only once', () => {
+    const args = [...integer(7), ...integer(256)];
+    const skipped = call(164, 9, 256);
+    const target = 20 + 4 * (args.length + 3 + skipped.length);
+    const bytes = program(args, [0, 12, target], skipped, [4, 164], [0, 12, target]);
+    assert.deepEqual(predict(bytes).map(h => [h.id, h.offset]), [[7, target]]);
+
+    for (const invalid of [0, target + 1, target + 4, bytes.length, 0xffffffff]) {
+        const bad = program(call(164, 2, 256), [0, 12, invalid], call(164, 8, 256));
+        assert.deepEqual(predict(bad).map(h => h.id), [2]);
+    }
+
+    const padding = Array.from({ length: 2100 }, () => [0, 0]);
+    const farTarget = 20 + 4 * (3 + 2 * padding.length);
+    assert.deepEqual(predict(program([0, 12, farTarget], ...padding, call(164, 19, 256))).map(h => h.id), [19]);
+});
+
+test('static scene loads resolve an indexed literal and restart at the first matching signed label', () => {
+    const bytes = program(call(164, 7, 256), call(137, 0, 34), call(215, 3), call(170, 2),
+        message(), call(0, text(2), -7), call(164, 99, 256));
+    const position = { bytes, offset: 20, firstLine: 12, maxLines: 22, speaker: 12 };
+    const pending = scanStory(position);
+    assert.deepEqual(pending.hints.map(h => [h.id, h.line]), [[7, 12]]);
+    assert.deepEqual(pending.next, { kind: 'text', line: 13 });
+    // A comma following a game lead byte belongs to the first field. The
+    // second field is empty, and no fields after the NUL are visible.
+    const textBytes = Buffer.from([0xf0, 0x2c, 0x61, 0x2c, 0x2c, ...Buffer.from('Next_13-test\0,other')]);
+    const ready = scanStory({ ...position, text: textBytes });
+    assert.deepEqual(ready, { hints: pending.hints, next: { kind: 'scene', scene: 'Next_13-test', label: -7, line: 13,
+        state: { voiceChapter: 34, voiceOffset: 3, timeMode: 2, speaker: 12 } } });
+    assert.deepEqual(scanStory({ ...position, maxLines: 12 }).next, null);
+
+    const before = [...call(164, 1, 256), 0, 1];
+    const destination = withLabels([[0, 0], [-7, before.length], [-7, 0]], before, call(164, 15, 256), voice(42), message());
+    const entry = { bytes: destination, label: ready.next.label, firstLine: ready.next.line, maxLines: 22, ...ready.next.state };
+    assert.deepEqual(scanStory(entry).hints.map(h => [h.id ?? h.name, h.line]), [[15, 13], ['0034_0045_12.ogg', 13]]);
+    assert.deepEqual(scanStory({ ...entry, label: 7 }), { hints: [], next: null });
+});
+
+test('scene prediction stops at unsafe targets, dynamic arguments, other transfers and options', () => {
+    const scan = (transfer, textBytes) => scanStory({ bytes: program(transfer, call(164, 8, 256)), offset: 20, text: textBytes });
+    for (const barrier of [call(0, variable(1), 0), call(0, text(0), variable(1)), call(0, [5, 5, -1], 0),
+        call(0, text(4196), 0), call(0, [5, 4, 0], 0), call(1, text(0), 0), call(2, 0), call(208, 1, 2, 3, 4), call(209, 1)]) {
+        assert.deepEqual(scan(barrier), { hints: [], next: null });
+    }
+    for (const unsafe of ['', '../scene', 'other/scene', 'other\\scene', 'has space', 'safe\n', 'a'.repeat(64), '\u6d4b\u8bd5']) {
+        assert.deepEqual(scan(call(0, text(0), 0), Buffer.from(unsafe)), { hints: [], next: null });
+    }
+    assert.equal(scan(call(0, text(1), 0), Buffer.from('safe\0,other')).next, null);
+    assert.equal(scan(call(0, text(0), 0), Buffer.alloc(4196, 0x2c)).next, null);
 });
 
 test('suspended command verifies the VM next PC and begins with the following instruction', () => {

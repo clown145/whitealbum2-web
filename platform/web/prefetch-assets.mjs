@@ -1,9 +1,14 @@
 // Stored ranges in the selected Main game mount. The scheduler decides how
 // much of each member to warm. Only a directory is read during resolution.
 const maxRecords = 200_000;
+const maxScriptBytes = 4 * 1024 * 1024;
+const maxPackedScriptBytes = maxScriptBytes + maxScriptBytes / 8 + 8;
 const cacheMiss = Symbol('uncached archive directory');
+const ambiguousScript = Symbol('ambiguous archive script');
 const imageGroup = /^(?:ic\/)?(grp|bak|char)$/;
 const imageName = /^[a-z0-9_][a-z0-9_-]*\.(?:tga|bmp|ani|amp)$/i;
+const sceneName = /^[a-z0-9_][a-z0-9_-]{0,19}$/i;
+const scriptMemberName = /^[a-z0-9_][a-z0-9_-]{0,19}\.(?:bnr|txt)$/i;
 const voiceName = /^\d{4,5}_\d{4,5}_\d{2,3}\.ogg$/i;
 const menuHeaders = new Set(['04010', '05010', '05011', '05012']);
 const systemSounds = [9211, 9212, 9213, 9214, 9015];
@@ -34,6 +39,53 @@ export function uiPrefetchCandidates(section, { skin = 0, header = '04010' } = {
 
 function view(bytes) {
     return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+export function decodeScript(range, bytes, kind) {
+    if ((kind !== 'bnr' && kind !== 'txt') || typeof range?.compressed !== 'boolean' ||
+        !(bytes instanceof Uint8Array) || bytes.length !== range.length || !bytes.length) {
+        throw new Error('Invalid stored script range');
+    }
+    if (!range.compressed) {
+        if (bytes.length > maxScriptBytes) throw new Error('Script exceeds prediction size limit');
+        return bytes;
+    }
+    if (bytes.length < 8 || bytes.length > maxPackedScriptBytes) throw new Error('Invalid KCAP script length');
+    const header = view(bytes);
+    const declared = header.getUint32(0, true), expanded = header.getUint32(4, true);
+    if (declared !== bytes.length && declared + 8 !== bytes.length) throw new Error('KCAP script stored length mismatch');
+    if (!expanded || expanded > maxScriptBytes) throw new Error('Script exceeds prediction size limit');
+
+    // Mirror the KCAP decoder's space-filled history. Its last 18 dictionary
+    // bytes come from the live caller, so decline if a token needs that state.
+    const ringStart = 0xfee, mask = 0xfff;
+    const output = new Uint8Array(expanded);
+    let input = 8, written = 0, flags = 0;
+    while (written < expanded) {
+        flags >>>= 1;
+        if (!(flags & 0x100)) {
+            if (input >= bytes.length) throw new Error('Truncated KCAP script flags');
+            flags = bytes[input++] | 0xff00;
+        }
+        const literal = flags & 1;
+        if (input + (literal ? 1 : 2) > bytes.length) throw new Error('Truncated KCAP script token');
+        const low = bytes[input++];
+        if (literal) {
+            output[written++] = low;
+            continue;
+        }
+        const high = bytes[input++], offset = low | ((high & 0xf0) << 4);
+        const distance = ((ringStart + written - offset) & mask) || 4096;
+        const end = written + (high & 15) + 3;
+        if (end > expanded) throw new Error('KCAP script exceeds declared length');
+        for (; written < end; ++written) {
+            const from = written - distance;
+            if (from < -ringStart) throw new Error('KCAP script requires the live LZSS dictionary tail');
+            output[written] = from < 0 ? 0x20 : output[from];
+        }
+    }
+    if (input !== bytes.length) throw new Error('KCAP script has trailing input');
+    return output;
 }
 
 function memberName(table, at) {
@@ -100,6 +152,7 @@ async function directory(file, format, languagePack, ukrainian, readAhead, signa
     // KCAP supports physically unsorted records and scoped translations.
     // Preserve physical order for same-name entries and yield between blocks.
     const members = new Map();
+    const scripts = new Map();
     const directories = new Set();
     let section = '';
     for (let first = 0; first < count; first += 1024) {
@@ -120,12 +173,23 @@ async function directory(file, format, languagePack, ukrainian, readAhead, signa
                 section = name;
                 continue;
             }
-            if (!length || (languagePack && section !== 'grp' && section !== 'bak') || !imageName.test(name)) continue;
+            const script = scriptMemberName.test(name);
+            const image = length && (!languagePack || section === 'grp' || section === 'bak') && imageName.test(name);
+            if (!script && !image) continue;
             const key = (languagePack ? section + '/' : '') + name.toLowerCase();
-            if (!members.has(key)) members.set(key, { offset, length });
+            if (script) scripts.set(key, scripts.has(key) ? ambiguousScript : { offset, length, compressed: flag === 1 });
+            if (image && !members.has(key)) members.set(key, { offset, length });
         }
     }
-    return name => members.get(name);
+    return (name, icScript) => {
+        if (icScript === undefined) return members.get(name);
+        const splitIC = ukrainian && file.path.toLowerCase() === 'ua.pak';
+        if (languagePack && splitIC && (!directories.has('script') || !directories.has('ic/script'))) throw error();
+        const group = directories.size ? (icScript && splitIC ? 'ic/script' : 'script') : '';
+        const script = scripts.get(languagePack ? group + '/' + name : name);
+        if (script === ambiguousScript) throw error();
+        return script;
+    };
 }
 
 export function createPrefetchResolver(manifest, readAhead, { language = 'zh-CN' } = {}) {
@@ -142,7 +206,7 @@ export function createPrefetchResolver(manifest, readAhead, { language = 'zh-CN'
     const ukrainian = language === 'uk-UA';
     const translation = ukrainian && files.has('ua.pak') ? 'ua.pak' : 'en.pak';
 
-    async function lookup(path, name, format, signal, cachedOnly, languagePack = false) {
+    async function lookup(path, name, format, signal, cachedOnly, languagePack = false, readRange = readAhead, icScript) {
         signal?.throwIfAborted();
         const file = files.get(path);
         if (!file) return null;
@@ -155,7 +219,7 @@ export function createPrefetchResolver(manifest, readAhead, { language = 'zh-CN'
             if (!requests) loading.set(path, requests = new Map());
             let request = requests.get(signal);
             if (!request) {
-                request = directory(file, format, languagePack, ukrainian, readAhead, signal).then(index => {
+                request = directory(file, format, languagePack, ukrainian, readRange, signal).then(index => {
                     cached.set(path, index);
                     return index;
                 }).finally(() => {
@@ -167,36 +231,36 @@ export function createPrefetchResolver(manifest, readAhead, { language = 'zh-CN'
             members = await request;
         }
         signal?.throwIfAborted();
-        const member = await members(name, signal, cachedOnly);
+        const member = members(name, icScript);
         signal?.throwIfAborted();
         return member ? { path: file.path, ...member } : null;
     }
 
-    async function image(group, name, signal, cachedOnly) {
+    async function image(group, name, signal, cachedOnly, readRange) {
         if (name.length > 128 || !imageName.test(name)) return null;
         const base = group.replace(/^ic\//, '');
         const loose = files.get(group + '/' + name);
         if (loose && (files.has(base + '.pak') || files.has('ic/' + base + '.pak')))
             return { path: loose.path, offset: 0, length: loose.size };
-        const patch = await lookup('patch.pak', name, 'KCAP', signal, cachedOnly);
+        const patch = await lookup('patch.pak', name, 'KCAP', signal, cachedOnly, false, readRange);
         if (patch) return patch;
         if (translated && (base === 'grp' || base === 'bak')) {
-            const member = await lookup(translation, base + '/' + name, 'KCAP', signal, cachedOnly, true);
+            const member = await lookup(translation, base + '/' + name, 'KCAP', signal, cachedOnly, true, readRange);
             if (member) return member;
         }
         for (const path of group.startsWith('ic/') ? [group + '.pak'] : [base + '.pak', 'ic/' + base + '.pak']) {
-            const member = await lookup(path, name, 'KCAP', signal, cachedOnly);
+            const member = await lookup(path, name, 'KCAP', signal, cachedOnly, false, readRange);
             if (member) return member;
         }
         return null;
     }
 
-    async function resolve(asset, signal, cachedOnly = false) {
+    async function findAsset(asset, signal, cachedOnly, readRange) {
         signal?.throwIfAborted();
         if (!asset || typeof asset.group !== 'string') return null;
         const group = asset.group.toLowerCase().replaceAll('\\', '/');
         const name = typeof asset.name === 'string' ? asset.name.toLowerCase() : '';
-        if (imageGroup.test(group)) return image(group, name, signal, cachedOnly);
+        if (imageGroup.test(group)) return image(group, name, signal, cachedOnly, readRange);
         const id = asset.id;
         let names;
         if (group === 'voice' && voiceName.test(name)) names = [name];
@@ -209,21 +273,73 @@ export function createPrefetchResolver(manifest, readAhead, { language = 'zh-CN'
         } else return null;
         for (const path of [group + '.pak', 'ic/' + group + '.pak']) {
             for (const candidate of names) {
-                const member = await lookup(path, candidate, 'LAC\0', signal, cachedOnly);
+                const member = await lookup(path, candidate, 'LAC\0', signal, cachedOnly, false, readRange);
                 if (member) return member;
             }
         }
         return null;
     }
 
+    function resolve(asset, signal, readRange = readAhead) {
+        return findAsset(asset, signal, false, readRange);
+    }
+
     // undefined means resolving it would require IO, including waiting for an
     // unfinished directory. null means this mount is known to have no member.
     async function peek(asset, signal) {
-        try { return await resolve(asset, signal, true); }
+        try { return await findAsset(asset, signal, true, readAhead); }
         catch (error) {
             if (error === cacheMiss) return undefined;
             throw error;
         }
     }
-    return { resolve, peek };
+
+    async function scriptRange(scene, group, kind, signal, readRange = readAhead) {
+        signal?.throwIfAborted();
+        if (typeof scene !== 'string' || !sceneName.test(scene) || (kind !== 'bnr' && kind !== 'txt')) return null;
+        let directory = '';
+        if (group && typeof group === 'object') ({ group, directory } = group);
+        if (typeof group !== 'string' || typeof directory !== 'string') return null;
+        group = group.toLowerCase().replaceAll('\\', '/');
+        directory = directory.toLowerCase();
+        if (directory && directory !== 'ic') return null;
+        const leaf = group.replace(/^ic\//, '');
+        const alias = leaf === 'ck-gal' || leaf === 'script';
+        if (!alias && (!translated || (leaf !== 'en' && !(ukrainian && leaf === 'ua')))) return null;
+        if (directory && group !== leaf) return null;
+
+        const name = scene.toLowerCase() + '.' + kind;
+        const relativeGroup = directory ? directory + '/' + group : group;
+        const ic = relativeGroup.startsWith('ic/');
+        const source = language === 'zh-CN' ? 'ck-gal' : language === 'ja-JP' ? 'script' : null;
+        if (!source && !translated) return null;
+        const looseFolders = alias && translated ? ['script', ukrainian ? 'ua' : 'en'] : [source ?? leaf];
+        for (const folder of looseFolders) {
+            const loose = files.get((ic ? 'ic/' : '') + folder + '/' + name);
+            if (loose) return loose.size ? { path: loose.path, offset: 0, length: loose.size, compressed: false } : null;
+        }
+
+        // The shared AOT loader tries the current directory's patch, the
+        // named group, then IC/<group> (nested paths are not browser mounts).
+        const read = (path, languagePack = false, icScript = false) =>
+            lookup(path, name, 'KCAP', signal, false, languagePack, readRange, icScript);
+        const patch = await read((directory ? directory + '/' : '') + 'patch.pak');
+        if (patch?.length) return patch;
+        if (source) {
+            // Both Main aliases point to the selected root script pack. The
+            // shared mount only creates an IC alias if that logical pack exists.
+            if (ic && !files.has(relativeGroup + '.pak')) return null;
+            const script = await read(source + '.pak');
+            return script?.length ? script : null;
+        }
+        for (const scope of (ic ? [true] : [false, true])) {
+            const localized = await read(translation, true, scope);
+            if (localized?.length) return localized;
+            const original = await read(scope ? 'ic/script.pak' : 'script.pak');
+            if (original?.length) return original;
+        }
+        return null;
+    }
+
+    return { resolve, peek, scriptRange, decodeScript };
 }

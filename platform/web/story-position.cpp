@@ -138,7 +138,7 @@ void StoryPosition::sample(wr::Process& p) {
         const auto sent = EM_ASM_INT({
             try {
                 const snapshot = ({
-                    scene: UTF8ToString($0), group: UTF8ToString($1), offset: $2 >>> 0,
+                    scene: UTF8ToString($0), group: UTF8ToString($1), directory: UTF8ToString($11), offset: $2 >>> 0,
                     command: $3 < 0 ? null : $3, continuation: $3 >= 0,
                     voiceChapter: $4 < 0 || $4 > 9999 ? null : $4, voiceOffset: $5,
                     timeMode: $6 < 0 || $6 > 9 ? null : $6,
@@ -155,7 +155,7 @@ void StoryPosition::sample(wr::Process& p) {
                 return 1;
             } catch { return 0; }
         }, scene.c_str(), group.c_str(), offset, command, next.chapter, next.voice_offset,
-            next.time, next.speaker, bytes.data(), bytes.size(), next.skin);
+            next.time, next.speaker, bytes.data(), bytes.size(), next.skin, next.identity.directory.c_str());
         if (sent) last_ = std::move(next);
         else invalidate();
     } catch (const wr::GuestFault&) {

@@ -1,6 +1,6 @@
 import { OpfsRangeCache } from './opfs-cache.mjs';
 import { createPrefetchResolver, uiPrefetchCandidates } from './prefetch-assets.mjs';
-import { predictStory } from './story-prediction.mjs';
+import { scanStory } from './story-prediction.mjs';
 import { StoryPrefetch } from './story-prefetch.mjs';
 import { createBrowserWidgets } from './browser-widgets.mjs';
 import { browserWindowMenu } from './window-menu.mjs';
@@ -189,7 +189,7 @@ export function installGameSession({
                 maxRangeBytes: 8 * 1024 * 1024, movieReadAhead: true, audioReadAhead: true, archiveReadAhead: true });
             try {
                 const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: tag });
-                prefetch = new StoryPrefetch(store, resolver, predictStory, uiPrefetchCandidates);
+                prefetch = new StoryPrefetch(store, resolver, scanStory, uiPrefetchCandidates);
                 globalThis.wa2PrefetchStats = () => prefetch.stats();
             } catch (error) {
                 console.warn('WA2 resource prediction unavailable', error);

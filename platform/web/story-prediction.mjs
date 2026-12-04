@@ -2,14 +2,17 @@
 // Inputs are immutable scene bytes and the NEXT instruction from the live AOT frame.
 // Hints describe logical assets. Archive choice, cache limits and fetches belong to the caller.
 const programs = new WeakMap();
+const textTables = new WeakMap();
 const maxScriptBytes = 2 * 1024 * 1024;
 const maxScanBytes = 16 * 1024;
 const maxHints = 64;
-const textValue = Symbol('LSCR text');
+const maxLinesAhead = 40;
+const maxTextEntries = 4196;
+const defaultText = Symbol('LSCR default text');
 const prefixes = 'har kaz set koh izu mar a a a a tak ioo chi pap mam oto you tan shi tom sat hon nak say aco mih mhh ueh yos tan ham mat kiz suz saw miy yan mas'.split(' ');
 
-// Main's known straight-line callbacks and their argument counts. In particular,
-// SLoad/SCall/call, GoTitle, selection setup/dispatch and unknown extensions are barriers.
+// Main's known straight-line callbacks and their argument counts. Handle SLoad
+// separately; SCall/call, GoTitle, choices and unknown extensions are barriers.
 const arity = new Map([
     [3,0], [18,0],
     [130,3], [131,3], [132,1], [133,3], [134,0], [135,0], [136,2],
@@ -35,8 +38,6 @@ function indexProgram(bytes) {
     if (labelCount > 256 || start >= bytes.length) return null;
 
     const boundaries = new Uint8Array(bytes.length / 4);
-    const labels = new Set();
-    for (let i = 0; i < labelCount; i++) labels.add(word(16 + i * 8));
     for (let at = start; at < bytes.length;) {
         if (bytes.length - at < 8) return null;
         const kind = word(at);
@@ -60,14 +61,59 @@ function indexProgram(bytes) {
         boundaries[at / 4] = length / 4;
         at += length;
     }
-    for (const label of labels) {
-        if (label % 4 || !boundaries[label / 4]) return null;
+    const labels = new Map();
+    for (let i = 0; i < labelCount; i++) {
+        const entry = 12 + i * 8;
+        const id = data.getInt32(entry, true);
+        const offset = word(entry + 4);
+        if (offset % 4 || !boundaries[offset / 4]) return null;
+        if (!labels.has(id)) labels.set(id, offset);
     }
     return { data, boundaries, labels };
 }
 
 const within = (n, low, high) => Number.isInteger(n) && n >= low && n <= high;
 const padded = (n, digits) => String(n).padStart(digits, '0');
+const isText = value => value === defaultText || Number.isInteger(value?.textIndex);
+
+// Match the LSCR parser's comma, first NUL, empty fields and game-specific
+// Shift-JIS lead-byte handling. Only a transfer's target needs decoding.
+function indexText(bytes) {
+    if (bytes.length > maxScriptBytes) return null;
+    const entries = [];
+    let start = 0;
+    let end = 0;
+    for (; end < bytes.length && bytes[end]; end++) {
+        const byte = bytes[end];
+        if ((within(byte, 0x81, 0x9f) || within(byte, 0xe0, 0xea) || byte === 0xf0) && bytes[end + 1]) {
+            end++;
+        } else if (byte === 0x2c) {
+            if (entries.length === maxTextEntries - 1) return null;
+            entries.push([start, end]);
+            start = end + 1;
+        }
+    }
+    entries.push([start, end]);
+    return entries;
+}
+
+function sceneTransfer(stack, text, line, state) {
+    const label = stack.pop();
+    const source = stack.pop();
+    if (!within(label, -0x80000000, 0x7fffffff) || !within(source?.textIndex, 0, maxTextEntries - 1)) return null;
+    if (text === undefined) return { kind: 'text', line };
+    if (!(text instanceof Uint8Array)) return null;
+    if (!textTables.has(text)) textTables.set(text, indexText(text));
+    const entry = textTables.get(text)?.[source.textIndex];
+    if (!entry || !within(entry[1] - entry[0], 1, 63)) return null;
+    const [start, end] = entry;
+    const scene = String.fromCharCode(...text.subarray(start, end));
+    if (scene[0] === '-' || /[^A-Za-z0-9_-]/.test(scene)) return null;
+    // Main SLoad replaces the root VM and sets its PC. The script-controlled
+    // time and voice values live outside that VM and carry into the target.
+    return { kind: 'scene', scene, label, line, state: { voiceChapter: state.chapter,
+        voiceOffset: state.voiceOffset, timeMode: state.time, speaker: state.speaker } };
+}
 
 function collect(id, args, state, emit) {
     const [a, b, c, d, e, f] = args;
@@ -89,7 +135,7 @@ function collect(id, args, state, emit) {
         if (a !== -1) state.speaker = a;
         break;
     case 144: case 223: // WN/WN2 may select by name, independent of the displayed text.
-        state.speaker = a === textValue && id === 223 ? b : a;
+        state.speaker = isText(a) && id === 223 ? b : a;
         break;
     case 145: case 224:
         state.speaker = id === 224 ? b : undefined;
@@ -168,37 +214,55 @@ function expression(op, stack) {
     return false;
 }
 
-export function predictStory(position) {
-    if (!position || !(position.bytes instanceof Uint8Array)) return [];
-    const { bytes, offset, command, continuation, maxLines = 10 } = position;
-    if (!Number.isInteger(maxLines) || maxLines < 1 || !Number.isSafeInteger(offset) || offset % 4) return [];
+export function scanStory(position) {
+    const hints = [];
+    const result = { hints, next: null };
+    if (!position || !(position.bytes instanceof Uint8Array)) return result;
+    const { bytes, offset, label, command, continuation, text, firstLine = 1, maxLines = 10 } = position;
+    if (!Number.isInteger(maxLines)) return result;
+    const lastLine = Math.min(maxLines, maxLinesAhead);
+    if (!within(firstLine, 1, lastLine)) return result;
     if (!programs.has(bytes)) programs.set(bytes, indexProgram(bytes));
     const source = programs.get(bytes);
-    if (!source || !source.boundaries[offset / 4]) return [];
+    if (!source) return result;
     const { data, boundaries, labels } = source;
-    if (continuation && (offset < 8 || boundaries[(offset - 8) / 4] !== 2 ||
-        data.getUint32(offset - 8, true) !== 4 || data.getUint32(offset - 4, true) !== command || !arity.has(command))) return [];
+    let at = label === undefined ? offset : labels.get(label);
+    if (!Number.isSafeInteger(at) || at % 4 || !boundaries[at / 4]) return result;
+    if (continuation && (label !== undefined || at < 8 || boundaries[(at - 8) / 4] !== 2 ||
+        data.getUint32(at - 8, true) !== 4 || data.getUint32(at - 4, true) !== command || !arity.has(command))) return result;
     const state = { chapter: position.voiceChapter, voiceOffset: position.voiceOffset,
         time: position.timeMode, speaker: position.speaker };
-    const hints = [], stack = [];
-    let line = 1;
-    const limit = Math.min(bytes.length, offset + maxScanBytes);
-    for (let at = offset; at < limit && line <= Math.min(maxLines, 10) && hints.length < maxHints;) {
-        if (at !== offset && labels.has(at)) break;
+    const stack = [], visited = new Set();
+    let line = firstLine;
+    let scanBytes = 0;
+    while (at < bytes.length && line <= lastLine && hints.length < maxHints) {
         const end = at + 4 * boundaries[at / 4];
-        if (end > limit) break;
+        scanBytes += end - at;
+        if (scanBytes > maxScanBytes || visited.has(at)) break;
+        visited.add(at);
         const kind = data.getUint32(at, true);
         const value = data.getUint32(at + 4, true);
         switch (kind) {
-        case 0:
-            if (value !== 0 && value !== 8 && value !== 9) return hints;
+        case 0: {
+            if (value === 12) {
+                const target = data.getUint32(at + 8, true);
+                if (target % 4 || !boundaries[target / 4]) return result;
+                at = target;
+                continue;
+            }
+            if (value !== 0 && value !== 8 && value !== 9) return result;
             break;
+        }
         case 1: case 2: case 3:
-            stack.push(kind === 3 ? textValue : undefined);
+            stack.push(kind === 3 ? { textIndex: value } : undefined);
             break;
         case 4: {
+            if (value === 0) {
+                result.next = sceneTransfer(stack, text, line, state);
+                return result;
+            }
             const count = arity.get(value);
-            if (count === undefined) return hints;
+            if (count === undefined) return result;
             const args = new Array(count);
             for (let n = count - 1; n >= 0; n--) args[n] = stack.pop();
             collect(value, args, state, hint => {
@@ -211,17 +275,21 @@ export function predictStory(position) {
         }
         case 5: {
             const raw = data.getInt32(at + 8, true);
-            if (!within(value, 1, 5) || (value === 5 && raw !== -1)) return hints;
+            if (!within(value, 1, 5) || (value === 5 && raw !== -1)) return result;
             // A binary32 or string literal cannot establish an integer identity.
-            stack.push(value <= 3 ? raw : value === 5 ? textValue : undefined);
+            stack.push(value <= 3 ? raw : value === 5 ? defaultText : undefined);
             break;
         }
         case 6:
-            if (!expression(value, stack)) return hints;
+            if (!expression(value, stack)) return result;
             break;
         }
-        if (stack.length > 255) return hints;
+        if (stack.length > 255) return result;
         at = end;
     }
-    return hints;
+    return result;
+}
+
+export function predictStory(position) {
+    return scanStory(position).hints;
 }

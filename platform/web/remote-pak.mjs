@@ -273,6 +273,16 @@ export class RemotePakStore {
     return this.#read(path, offset, length, { signal, picture, member });
   }
 
+  async settleCacheWrites(signal) {
+    if (signal?.aborted) return;
+    if (!signal) return await this.#cacheWrites;
+    let release;
+    const interrupted = new Promise(resolve => { release = resolve; });
+    signal.addEventListener('abort', release, { once: true });
+    try { await Promise.race([this.#cacheWrites, interrupted]); }
+    finally { signal.removeEventListener('abort', release); }
+  }
+
   // One low-priority follow-up at a time. A new read can interrupt it via the
   // normal range arbitration and all cached or pending intervals are reused.
   #prefetchMedia(file, start, end, track) {
