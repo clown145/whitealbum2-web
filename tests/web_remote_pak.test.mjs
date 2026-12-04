@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { RemotePakStore } from "../platform/web/remote-pak.mjs";
 
 const bytes = Uint8Array.from({ length: 128 }, (_, n) => n);
@@ -359,6 +360,113 @@ test('a small header read joins a resolved resource hint while other assets can 
     release.resolve();
     await Promise.all([demand, hint]);
     assert.deepEqual(calls.map(([,lo,hi]) => [lo,hi]), [[0,size], [20,24]]);
+});
+
+test('verified memory wins over a larger pending member that covers the same bytes', async () => {
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const calls = [];
+    const store = new RemotePakStore(manifest, { fetch: async (_, options) => {
+        const [start, end] = rangeRequest(options);
+        calls.push([start, end]);
+        if (options.priority === 'low') {
+            started.resolve();
+            await release.promise;
+        }
+        return partial(start, end);
+    } });
+    await store.read(path, 32, 8);
+    const hint = store.readAhead(path, 0, 128, undefined, false, true);
+    try {
+        await started.promise;
+        const demand = store.read(path, 34, 4);
+        const winner = await Promise.race([demand, nextTurn()]);
+        assert.deepEqual(winner, bytes.slice(34, 38));
+        assert.deepEqual(calls, [[32, 40], [0, 32]]);
+        assert.equal(store.prefetchStats().joined, 0);
+    } finally {
+        release.resolve();
+        await hint;
+    }
+});
+
+test('foreground can use verified OPFS bytes while the surrounding prefetch is still waiting', async () => {
+    const lookup = Promise.withResolvers(), network = Promise.withResolvers();
+    const calls = [];
+    const store = new RemotePakStore(manifest, {
+        persistentCache: {
+            async findAll() { await lookup.promise; return [{ start: 32, bytes: bytes.slice(32, 40) }]; },
+            async put() {}
+        },
+        fetch: async (_, options) => {
+            const [start, end] = rangeRequest(options);
+            calls.push([start, end]);
+            await network.promise;
+            return partial(start, end);
+        }
+    });
+    const hint = store.readAhead(path, 0, 128, undefined, false, true);
+    const demand = store.read(path, 34, 4);
+    try {
+        lookup.resolve();
+        assert.deepEqual(await Promise.race([demand, nextTurn()]), bytes.slice(34, 38));
+        assert.deepEqual(await store.read(path, 36, 2), bytes.slice(36, 38));
+        assert.deepEqual(calls, [[0, 32]]);
+    } finally {
+        network.resolve();
+        await hint;
+    }
+});
+
+test('foreground revokes a stalled resolved member and only trusts the exact verified fallback', async () => {
+    const size = 512 * KiB;
+    const file = { ...manifest.files[0], size };
+    const started = Promise.withResolvers();
+    const requests = [], persisted = [];
+    const store = new RemotePakStore({ version: 1, files: [file] }, {
+        maxConcurrentRequests: 1,
+        timeoutMs: 2000,
+        persistentCache: {
+            async findAll() { return []; },
+            async put(_identity, start, data) { persisted.push([start, [...data]]); }
+        },
+        fetch: async (_, options) => {
+            const [start, end] = rangeRequest(options);
+            const hint = options.priority === 'low';
+            requests.push([start, end, hint]);
+            const body = hint ? new ReadableStream({ start(controller) {
+                options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true });
+                controller.enqueue(new Uint8Array(4).fill(255));
+                started.resolve();
+            } }) : bytes.slice(start, end);
+            return new Response(body, { status: 206, headers: {
+                ETag: etag, 'Content-Range': `bytes ${start}-${end - 1}/${size}`
+            } });
+        }
+    });
+    const hint = assert.rejects(store.readAhead(path, 0, size, undefined, true, true), { name: 'AbortError' });
+    await started.promise;
+    const [head, tail] = await Promise.all([store.read(path, 0, 4), store.read(path, 2, 2), hint]);
+    assert.deepEqual(head, bytes.slice(0, 4));
+    assert.deepEqual(tail, bytes.slice(2, 4));
+    assert.deepEqual(requests, [[0, size, true], [0, 4, false]]);
+    assert.deepEqual(persisted, [[0, [0, 1, 2, 3]]]);
+    assert.deepEqual(store.stats(), { networkRequests: 1, networkBytes: 4 });
+});
+
+test('a foreground read can take over a stalled prefetch of the entire requested interval', { timeout: 3000 }, async () => {
+    const calls = [];
+    const store = new RemotePakStore(manifest, { maxConcurrentRequests: 1, fetch: async (_, options) => {
+        const [start, end] = rangeRequest(options);
+        calls.push([start, end, options.priority]);
+        if (options.priority === 'low') return new Promise((_, reject) => {
+            options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        });
+        return partial(start, end);
+    } });
+    const hint = assert.rejects(store.readAhead(path, 32, 8), { name: 'AbortError' });
+    assert.deepEqual(await store.read(path, 32, 8), bytes.slice(32, 40));
+    await hint;
+    assert.deepEqual(calls, [[32, 40, 'low'], [32, 40, undefined]]);
 });
 
 test('three missing bytes around two large verified islands cost only three bytes', async () => {

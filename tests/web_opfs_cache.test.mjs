@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { OpfsRangeCache } from '../platform/web/opfs-cache.mjs';
 
 function memoryDirectory() {
@@ -86,15 +87,15 @@ test('OPFS replaces empty and equal-length corrupt records on put and read', asy
 
 test('one planned asset bridges many legacy holes and reopens fully from verified OPFS records', async () => {
   const { RemotePakStore } = await import('../platform/web/remote-pak.mjs');
-  const { options, records } = memoryDirectory();
+  const { options, records, readSizes } = memoryDirectory();
   const cache = new OpfsRangeCache(options);
   const data = Uint8Array.from({ length: 1024 * 1024 }, (_, i) => (i ^ (i >> 9)) & 255);
   const file = { path: 'grp/cover.tga', size: data.length, url: 'https://example.test/art', etag: '"art-v1"' };
   const key = JSON.stringify([file.url, file.etag, file.size]);
   for (let at = 0; at < data.length; at += 8192) await cache.put(key, at, data.subarray(at, at + 4096));
   const calls = [];
-  const make = () => new RemotePakStore({ version: 1, files: [file] }, {
-    archiveReadAhead: true, persistentCache: new OpfsRangeCache(options),
+  const make = (persistentCache = new OpfsRangeCache(options)) => new RemotePakStore({ version: 1, files: [file] }, {
+    archiveReadAhead: true, persistentCache,
     fetch: async (_, { headers }) => {
       const [, lo, hi] = /bytes=(\d+)-(\d+)/.exec(headers.Range);
       calls.push([+lo, +hi + 1]);
@@ -102,8 +103,30 @@ test('one planned asset bridges many legacy holes and reopens fully from verifie
         headers: { ETag: file.etag, 'Content-Range': 'bytes ' + lo + '-' + hi + '/' + file.size } });
     },
   });
-  const store = make();
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), stored = Promise.withResolvers();
+  const store = make({
+    findAll: cache.findAll.bind(cache),
+    async put(...args) {
+      started.resolve();
+      await release.promise;
+      const write = cache.put(...args);
+      write.then(stored.resolve, stored.reject);
+      return write;
+    }
+  });
+  readSizes.length = 0;
   assert.deepEqual(await store.read(file.path, 0, 7), data.subarray(0, 7));
+  assert.deepEqual(calls, []);
+  assert.ok(readSizes.reduce((total, size) => total + size, 0) < 32 * 1024);
+
+  const needed = store.read(file.path, 4096, file.size - 4096);
+  try {
+    await Promise.race([started.promise, needed.then(() => started.promise)]);
+    assert.deepEqual(await Promise.race([needed, nextTurn()]), data.subarray(4096), 'a blocked cache write delayed the verified response');
+  } finally {
+    release.resolve();
+  }
+  await stored.promise;
   assert.deepEqual(calls, [[4096, data.length]]);
   assert.equal(records.size, 2);
   assert.deepEqual(await make().read(file.path, 0, file.size), data);

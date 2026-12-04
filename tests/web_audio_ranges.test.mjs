@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { createAudioReadAhead } from '../platform/web/bgm-read-ahead.mjs';
 import { RemotePakStore } from '../platform/web/remote-pak.mjs';
 import { OpfsRangeCache } from '../platform/web/opfs-cache.mjs';
@@ -152,7 +153,7 @@ test('a fragmented directory read fetches bounded contiguous table windows and n
     }
 });
 
-test('a sustained intro warms only the paired loop, across intervening members; a tail probe alone does not', async () => {
+test('a sustained intro warms only the paired loop, across intervening members; a tail probe alone does not', async (t) => {
     const data = archive([['BGM_031_A.OGG', 256 * KiB], ['BGM_002.OGG', 3 * MiB], ['BGM_031_B.OGG', 2 * MiB]]);
     const [a, middle, b] = data.items;
     let unblock, canceled = false;
@@ -166,6 +167,10 @@ test('a sustained intro warms only the paired loop, across intervening members; 
                 });
             })
             : undefined);
+    t.after(() => {
+        unblock?.();
+        f.store.stopMediaReadAhead();
+    });
     await f.init();
     await f.read(a.offset + a.length - 16, 16);
     assert.equal(f.calls.some((c) => c.low), false);
@@ -173,14 +178,63 @@ test('a sustained intro warms only the paired loop, across intervening members; 
     assert.deepEqual(f.calls.filter((c) => c.low).map((c) => [c.lo, c.hi]), [[b.offset, b.offset + 512 * KiB]]);
     assert.equal(canceled, false);
     assert.equal(f.calls.some((c) => c.lo >= middle.offset && c.lo < b.offset), false);
-    // A request for B must share the outstanding low-priority transfer.
+    // Release the healthy transfer once the demand has joined it.
     const pending = f.read(b.offset, 4);
-    await new Promise((r) => setTimeout(r, 220));
-    assert.equal(canceled, false);
     unblock();
-    await pending;
+    assert.deepEqual(await pending, new Uint8Array(4).fill(42));
+    assert.equal(canceled, false);
     assert.equal(f.calls.filter((c) => c.lo === b.offset).length, 1);
-    f.store.stopMediaReadAhead();
+});
+
+function pairedMusic(intercept, options) {
+    const data = archive([['BGM_031_A.OGG', 256 * KiB], ['BGM_031_B.OGG', 2 * MiB]]);
+    const [intro, loop] = data.items;
+    const f = setup('BGM.PAK', data, (call) => call.lo === loop.offset && call.low ? intercept(call) : undefined, options);
+    return {
+        ...f,
+        loop,
+        async warmLoop() {
+            await f.init();
+            for (let offset = 0; offset < intro.length && !f.calls.some((call) => call.low); offset += 4096) {
+                await f.read(intro.offset + offset, 4096);
+            }
+            assert.equal(f.calls.filter((call) => call.low).length, 1);
+        },
+    };
+}
+
+test('the paired loop retries a transient failure without another decoder read', { timeout: 2500 }, async (t) => {
+    let attempts = 0;
+    const f = pairedMusic(() => ++attempts === 1 ? new Response(null, { status: 503 }) : undefined);
+    t.after(() => f.store.stopMediaReadAhead());
+    await f.warmLoop();
+
+    // The decoder has sent its last intro read. Let the scheduler finish the loop block on its own.
+    const deadline = performance.now() + 1800;
+    while (!f.store.prefetchStats().networkRequests && performance.now() < deadline) await wait(10);
+    assert.equal(f.store.prefetchStats().networkRequests, 1);
+    assert.equal(f.store.prefetchStats().failedAttempts, 1);
+    const loopCalls = [[f.loop.offset, f.loop.offset + 512 * KiB, true], [f.loop.offset, f.loop.offset + 512 * KiB, true]];
+    const calls = () => f.calls.filter((call) => call.lo === f.loop.offset).map((call) => [call.lo, call.hi, call.low]);
+    assert.deepEqual(calls(), loopCalls);
+    assert.deepEqual(await f.read(f.loop.offset, 4), new Uint8Array(4).fill(42));
+    assert.deepEqual(calls(), loopCalls);
+});
+
+test('a stalled loop warmup gives way to the exact foreground read', { timeout: 2500 }, async (t) => {
+    const f = pairedMusic((call) => new Promise((_, reject) => {
+        call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
+    }), { timeoutMs: 1400 });
+    t.after(() => f.store.stopMediaReadAhead());
+    await f.warmLoop();
+
+    const warmup = f.calls.find((call) => call.low);
+    assert.deepEqual(await f.read(f.loop.offset, 4), new Uint8Array(4).fill(42));
+    assert.equal(warmup.signal.aborted, true);
+    assert.equal(f.store.prefetchStats().failedAttempts, 0);
+    await wait(700);
+    const loopCalls = f.calls.filter((call) => call.lo === f.loop.offset);
+    assert.deepEqual(loopCalls.map((call) => [call.hi - call.lo, call.low]), [[512 * KiB, true], [4, false]]);
 });
 
 test('invalid overlap, duplicate loop identity and incompatible formats never schedule unrelated audio', () => {

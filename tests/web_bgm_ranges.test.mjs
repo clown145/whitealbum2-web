@@ -37,6 +37,13 @@ function fixture({ names = ['BGM_001_A.OGG', 'BGM_001_B.OGG', 'BGM_002.OGG'],
     return { read, directory, store, table, offsets, sizes, calls, buffer };
 }
 
+async function warmNextBlock(f) {
+    await f.directory();
+    const start = f.offsets[1];
+    for (let offset = 0; offset < block / 4; offset += 4096) await f.read(start + offset, 4096);
+    return start;
+}
+
 test('a selected short piece is covered on the first 4KiB read; adjacent members stay cold', async () => {
     for (const path of ['BGM.PAK', 'IC/bgm.pak']) {
         const f = fixture({path});
@@ -52,20 +59,29 @@ test('a selected short piece is covered on the first 4KiB read; adjacent members
     }
 });
 
-test('long track prefetch starts before consumption; a 4KiB demand joins the same slow download', async () => {
-    let release;
-    const f = fixture({intercept: record => record.hint ? new Promise(resolve => { release = resolve; }) : undefined});
-    await f.directory();
-    const start = f.offsets[1];
-    await f.read(start,4096);
-    for (let at = 4096; at < block/4; at += 4096) await f.read(start + at,4096);
-    assert.ok(release);
-    assert.deepEqual(f.calls.map(r=>[r.start,r.end,r.hint]), [[start,start+block,false],[start+block,start+2*block,true]]);
-    const demand = f.read(start + block,4096);
-    await wait(240);
-    assert.equal(f.calls.length,2); assert.equal(f.calls[1].signal.aborted,false);
-    release(); await demand;
-    assert.equal(f.store.prefetchStats().joined,1); assert.equal(f.calls.length,2);
+test('long track prefetch starts before consumption and shares a healthy download with demand', async (t) => {
+    for (const seek of [false, true]) {
+        await t.test(seek ? 'seek into the planned block' : 'read through the block boundary', async (subtest) => {
+            let release;
+            const f = fixture({ intercept: record => record.hint ? new Promise(resolve => { release = resolve; }) : undefined });
+            subtest.after(() => {
+                release?.();
+                f.store.stopMediaReadAhead();
+            });
+            const start = await warmNextBlock(f);
+            assert.ok(release);
+            assert.deepEqual(f.calls.map(r=>[r.start,r.end,r.hint]), [[start,start+block,false],[start+block,start+2*block,true]]);
+            if (!seek) {
+                for (let offset = block / 4; offset < block; offset += 4096) await f.read(start + offset, 4096);
+            }
+            const demand = f.read(start + block + (seek ? 4096 : 0), 4096);
+            release();
+            await demand;
+            assert.equal(f.calls[1].signal.aborted, false);
+            assert.equal(f.store.prefetchStats().joined, 1);
+            assert.equal(f.calls.length, 2);
+        });
+    }
 });
 
 test('a failed forward chunk falls back to an exact request; integrity is always checked', async () => {
@@ -80,21 +96,44 @@ test('a failed forward chunk falls back to an exact request; integrity is always
     await corrupt.directory(); await assert.rejects(corrupt.read(corrupt.offsets[0],4096),/ETag/);
 });
 
-test('failed background window is not reissued for each 4KiB read, and a new song cancels pending data', async () => {
-    for (const cancel of [false,true]) {
-        let canceled = false;
-        const f=fixture({intercept:r => {
-            if (!r.hint) return;
-            if (!cancel) return new Response(null,{status:503});
-            return new Promise((_,reject)=>r.signal.addEventListener('abort',()=>{canceled=true;reject(r.signal.reason);}));
-        }});
-        await f.directory(); const start=f.offsets[1];
-        for (let at=0;at<block/2;at+=4096) await f.read(start+at,4096);
-        assert.equal(f.calls.filter(r=>r.hint).length,1);
-        await f.read(f.offsets[2],4096);
-        assert.equal(canceled,cancel);
-        assert.equal(f.calls.at(-1).end,f.offsets[2]+f.sizes[2]);
-        f.store.stopMediaReadAhead();
+test('a failed window retries once and leaves further attempts to foreground after exhaustion', { timeout: 3000 }, async (t) => {
+    const secondAttempt = Promise.withResolvers();
+    let attempts = 0;
+    const f = fixture({ intercept: (record) => {
+        if (!record.hint) return;
+        if (++attempts === 2) secondAttempt.resolve();
+        return new Response(null, { status: 503 });
+    } });
+    t.after(() => f.store.stopMediaReadAhead());
+    const start = await warmNextBlock(f);
+    for (let offset = block / 4; offset < block / 2; offset += 4096) await f.read(start + offset, 4096);
+    assert.equal(attempts, 1);
+    await secondAttempt.promise;
+    await wait(700);
+    assert.equal(attempts, 2);
+    assert.equal(f.store.prefetchStats().failedAttempts, 2);
+    await f.read(start + block, 4096);
+    assert.equal(f.calls.at(-1).hint, false);
+    assert.equal(f.calls.at(-1).start, start + block);
+});
+
+test('switching music cancels active and queued retries from the previous song', async (t) => {
+    for (const queued of [false, true]) {
+        const f = fixture({ intercept: (record) => {
+            if (!record.hint) return;
+            if (queued) return new Response(null, { status: 503 });
+            return new Promise((_, reject) => record.signal.addEventListener('abort', () => reject(record.signal.reason), { once: true }));
+        } });
+        t.after(() => f.store.stopMediaReadAhead());
+        await warmNextBlock(f);
+        const first = f.calls.find((record) => record.hint);
+        assert.ok(first);
+        await wait(0);
+        await f.read(f.offsets[2], 4096);
+        if (!queued) assert.equal(first.signal.aborted, true);
+        assert.equal(f.calls.at(-1).end, f.offsets[2] + f.sizes[2]);
+        await wait(700);
+        assert.equal(f.calls.filter((record) => record.hint).length, 1);
     }
 });
 

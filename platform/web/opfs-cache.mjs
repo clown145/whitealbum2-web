@@ -2,6 +2,7 @@
 const directoryName = 'wa2-pak-ranges-v1';
 const filenamePattern = /^([a-f0-9]{64})\.(\d+)\.(\d+)\.(\d+)\.([a-f0-9]{64})$/;
 const pageSize = 16 * 1024;
+const localReadAhead = 512 * 1024;
 const digestSize = 32;
 
 function indexSize(length) {
@@ -48,7 +49,8 @@ async function listRanges(directory, signal) {
 
 // The name authenticates a single page directly, or the table of hashes
 // preceding a longer payload. Read and hash only pages intersecting the query.
-async function verifiedBytes(directory, entry, from, to) {
+async function verifiedBytes(directory, entry, from, to, signal) {
+  signal?.throwIfAborted();
   const file = await (await directory.getFileHandle(entry.name)).getFile();
   if (file.size !== entry.size) return null;
   const length = entry.end - entry.start;
@@ -65,6 +67,7 @@ async function verifiedBytes(directory, entry, from, to) {
   const bytes = new Uint8Array(await file.slice(header + first, header + last).arrayBuffer());
   if (bytes.length !== last - first) return null;
   for (let offset = 0; offset < bytes.length; offset += pageSize) {
+    signal?.throwIfAborted();
     const actual = await sha256(bytes.subarray(offset, offset + pageSize));
     if (index) {
       const indexOffset = (firstPage + offset / pageSize) * digestSize;
@@ -101,13 +104,13 @@ export class OpfsRangeCache {
     return (await this.#ranges(identity, start, end, signal, true))[0] ?? null;
   }
 
-  findAll(identity, start, end, signal) {
-    return this.#ranges(identity, start, end, signal, false);
+  findAll(identity, start, end, signal, requiredEnd = end) {
+    return this.#ranges(identity, start, end, signal, false, requiredEnd);
   }
 
   // Enumerate the directory once per planned window, even for data saved by
   // older builds that persisted one file for every decoder read.
-  async #ranges(identity, start, end, signal, firstOnly) {
+  async #ranges(identity, start, end, signal, firstOnly, requiredEnd = end) {
     const directory = await this.#directory;
     if (!directory || end <= start) return [];
     const key = await objectKey(identity);
@@ -117,15 +120,20 @@ export class OpfsRangeCache {
       entries.sort((a, b) => Math.max(start, a.start) - Math.max(start, b.start) || b.end - a.end);
       const hits = [];
       let cursor = start;
+      let limit = requiredEnd;
       for (const entry of entries) {
         if (entry.end <= cursor) continue;
         signal?.throwIfAborted();
         const from = Math.max(cursor, entry.start);
-        const bytes = await verifiedBytes(directory, entry, from, Math.min(end, entry.end));
+        // If there is a hole in the required prefix, verify the rest of the
+        // window too so the caller can reuse cached islands on either side.
+        if (from > cursor) limit = end;
+        const localEnd = limit === end ? end : Math.min(end, limit + localReadAhead);
+        const bytes = await verifiedBytes(directory, entry, from, Math.min(localEnd, entry.end), signal);
         if (bytes) {
           hits.push({ start: from, bytes });
           cursor = from + bytes.length;
-          if (firstOnly || cursor === end) break;
+          if (firstOnly || cursor >= limit) break;
         } else await directory.removeEntry(entry.name);
       }
       return hits;
@@ -144,7 +152,7 @@ export class OpfsRangeCache {
       // Another tab may have populated this interval while we fetched.
       for (const entry of await listRanges(directory, signal)) {
         if (entry.key === key && entry.start <= start && entry.end >= end) {
-          if (await verifiedBytes(directory, entry, start, end)) return;
+          if (await verifiedBytes(directory, entry, start, end, signal)) return;
           await directory.removeEntry(entry.name);
         } else if (key === entry.key && start <= entry.start && end >= entry.end) {
           superseded.push(entry.name);

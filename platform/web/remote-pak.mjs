@@ -3,6 +3,11 @@ import { createResourceReadAhead } from './kcap-read-ahead.mjs';
 
 // Half-open offsets throughout. Only HTTP Range headers use an inclusive end.
 const MiB = 1024 * 1024;
+const foregroundJoinMs = 350;
+const foregroundFinishMs = 150;
+const foregroundIdleMs = 1000;
+const bgmRetryMs = 300;
+const maxCacheWrites = 16;
 
 function integer(value, name, min, max = Number.MAX_SAFE_INTEGER) {
   if (!Number.isSafeInteger(value) || value < min || value > max) {
@@ -66,7 +71,7 @@ async function readResponse(response, size, progress) {
         void reader.cancel().catch(() => {});
         throw new ProtocolError('Range response exceeds the requested length');
       }
-      if (value.length) progress();
+      if (value.length) progress(value.length);
       output.set(value, received);
       received += value.length;
     }
@@ -87,7 +92,12 @@ export class RemotePakStore {
   #foreground = 0;
   #mediaQueue = new Map();
   #mediaActive;
+  #mediaTimer;
   #mediaStopped = false;
+  #musicBank;
+  #cacheWrites = Promise.resolve();
+  #cacheWriteCount = 0;
+  #cacheWriteBytes = 0;
   #lastDemand = -Infinity;
   #lastMovie = -Infinity;
   #prefetch = { networkBytes: 0, networkRequests: 0, demandBytesFromHints: 0, joined: 0, interrupted: 0 };
@@ -165,22 +175,30 @@ export class RemotePakStore {
       const file = this.#files.get(path);
       if (file?.movie) this.#lastMovie = performance.now();
       const cap = file && this.#readAheadLimit(file);
-      const plan = this.#entryLimit && file?.audio?.plan(offset, length, Math.min(cap, 4 * MiB));
+      const plan = this.#entryLimit ? file?.audio?.plan(offset, length, Math.min(cap, 4 * MiB)) : undefined;
+      const run = plan?.track.run;
       if (plan) file.currentAudio = plan.track;
       // A new BGM replaces the previous song. Separate voice and sound
       // effect channels can legitimately stream concurrently in one bank.
       if (plan && file.musicBank) {
+        this.#musicBank = file;
         const { start, end } = plan.track;
-        const stale = job => job?.file === file && !(job.start >= start && job.end <= end) &&
-          !(job.start >= plan.followStart && job.end <= plan.followEnd);
-        if (stale(this.#mediaQueue.get(file))) this.#mediaQueue.delete(file);
+        const stale = job => {
+          if (!job) return false;
+          if (job.file !== file) return !!job.readyAt && job.file.musicBank;
+          const current = job.start >= start && job.end <= end;
+          const following = job.start >= plan.followStart && job.end <= plan.followEnd;
+          const seek = job.track === plan.track && job.run !== run && (offset < job.start || offset >= job.end);
+          return seek || !(current || following);
+        };
+        for (const job of this.#mediaQueue.values()) if (stale(job)) this.#mediaQueue.delete(job.file);
         if (stale(this.#mediaActive)) this.#mediaActive.controller.abort();
       }
       const bytes = await this.#read(path, offset, length, undefined, plan?.end);
       const nextStart = plan?.nextStart ?? plan?.end;
-      if (plan?.next && this.#readAheadLimit(file) && file.currentAudio === plan.track &&
+      if (plan?.next && this.#readAheadLimit(file) && file.currentAudio === plan.track && plan.track.run === run &&
           this.#entryLimit >= 2 && plan.block + plan.next - nextStart <= this.#byteLimit) {
-        this.#prefetchMedia(file, nextStart, plan.next);
+        this.#prefetchMedia(file, nextStart, plan.next, plan.track);
       }
       return bytes;
     } finally {
@@ -197,31 +215,56 @@ export class RemotePakStore {
     return Math.min(this.#chunkSize, this.#byteLimit);
   }
 
-  #prioritize(path, offset, end) {
+  #prioritize(file, offset, end, covering) {
     let spareSlots = this.#concurrency - 1;
     for (const range of this.#pending) {
       if (!range.hint || range.claimed || range.controller.signal.aborted) continue;
-      const overlap = range.path === path ? Math.min(end, range.end) - Math.max(offset, range.start) : 0;
+      if (range === covering) {
+        const needed = Math.min(end, range.end) - offset;
+        const size = range.end - range.start;
+        const oversized = size >= 64 * 1024 && needed * 4 < size;
+        // Ordinary speculative probes can yield immediately. A resolved member
+        // or media block gets a short chance to finish and avoid a second GET.
+        if (!oversized || range.member || range.media || needed > 4096) {
+          range.claimed = true;
+          ++this.#prefetch.joined;
+          this.#watchClaim(range, oversized, size);
+          continue;
+        }
+      }
       // The single streaming follow-up can coexist with demand. Cancelling
       // it on every unrelated texture or script makes the next refill late.
-      if (overlap <= 0 && spareSlots &&
-          (range.member || (range.media && (range.path !== path || !this.#files.get(path).movie)))) {
+      if (range !== covering && spareSlots &&
+          (range.member || (range.media && (range.key !== file.key || !file.movie)))) {
         --spareSlots;
         continue;
       }
-      const size = range.end - range.start;
-      // A tiny header probe should not inherit an entire slow speculative read.
-      if (overlap > 0 && (range.media || range.member || !(size >= 64 * 1024 && overlap <= 4096 && overlap * 8 < size))) {
-        range.claimed = true;
-        ++this.#prefetch.joined;
-        if (!range.member && !range.media && size >= 64 * 1024 && overlap * 4 < size) {
-          range.deadline = setTimeout(() => { range.controller.abort(); ++this.#prefetch.interrupted; }, 200);
-        }
-      } else {
-        range.controller.abort();
-        ++this.#prefetch.interrupted;
-      }
+      this.#interrupt(range);
     }
+  }
+
+  #watchClaim(range, oversized, size) {
+    if (oversized) {
+      range.deadline = setTimeout(() => {
+        if (range.bytesLeft <= size / 8 && performance.now() - range.lastByte < foregroundFinishMs) {
+          range.deadline = setTimeout(() => this.#interrupt(range), foregroundFinishMs);
+        } else this.#interrupt(range);
+      }, foregroundJoinMs);
+      return;
+    }
+    const joinedAt = performance.now();
+    const check = () => {
+      const remaining = foregroundIdleMs - (performance.now() - Math.max(joinedAt, range.lastByte ?? -Infinity));
+      if (remaining > 0) range.deadline = setTimeout(check, remaining);
+      else this.#interrupt(range);
+    };
+    range.deadline = setTimeout(check, foregroundIdleMs);
+  }
+
+  #interrupt(range) {
+    if (range.controller.signal.aborted) return;
+    range.controller.abort();
+    ++this.#prefetch.interrupted;
   }
 
   async readAhead(path, offset, length, signal, picture = false, member = false) {
@@ -232,31 +275,58 @@ export class RemotePakStore {
 
   // One low-priority follow-up at a time. A new read can interrupt it via the
   // normal range arbitration and all cached or pending intervals are reused.
-  #prefetchMedia(file, start, end) {
+  #prefetchMedia(file, start, end, track) {
     if (this.#mediaStopped || !this.#entryLimit || start >= end || end - start > Math.min(this.#chunkSize, this.#byteLimit)) return;
     const active = this.#mediaActive;
-    if (active?.file === file && active.start === start && active.end === end) return;
-    for (const range of this.#cached.keys()) {
-      if (range.key === file.key && range.start <= start && range.end >= end) return;
-    }
-    this.#mediaQueue.set(file, { file, start, end });
+    if (active?.file === file && !active.controller.signal.aborted && active.start === start && active.end === end) return;
+    const queued = this.#mediaQueue.get(file);
+    const job = { file, start, end, track, run: track?.run, readyAt: 0 };
+    if ((queued?.start === start && queued.end === end && queued.run === job.run) || this.#mediaCached(job)) return;
+    this.#mediaQueue.set(file, job);
     this.#runMediaQueue();
   }
 
+  #mediaCached({ file, start, end }) {
+    for (const range of this.#cached.keys()) {
+      if (range.key === file.key && range.start <= start && range.end >= end) return true;
+    }
+    return false;
+  }
+
   #runMediaQueue() {
-    if (this.#foreground || this.#mediaActive || !this.#mediaQueue.size) return;
-    const planned = this.#mediaQueue.values().next().value;
+    clearTimeout(this.#mediaTimer);
+    if (this.#mediaStopped || this.#foreground || this.#mediaActive || !this.#mediaQueue.size) return;
+    const now = performance.now();
+    let planned;
+    let nextRetry = Infinity;
+    for (const job of this.#mediaQueue.values()) {
+      if (this.#mediaCached(job)) { this.#mediaQueue.delete(job.file); continue; }
+      if (job.readyAt <= now) { planned = job; break; }
+      nextRetry = Math.min(nextRetry, job.readyAt);
+    }
+    if (!planned) {
+      if (nextRetry < Infinity) this.#mediaTimer = setTimeout(() => this.#runMediaQueue(), nextRetry - now);
+      return;
+    }
     this.#mediaQueue.delete(planned.file);
     const controller = new AbortController();
     this.#mediaActive = { ...planned, controller };
     this.#read(planned.file.path, planned.start, planned.end - planned.start,
       { signal: controller.signal, media: true })
-      .catch(() => { /* The next foreground read can always fetch this range. */ })
+      .catch(error => {
+        // Release the media slot during backoff, even if no later decoder
+        // read arrives to offer this window again.
+        if (planned.file === this.#musicBank && !planned.readyAt && !controller.signal.aborted &&
+            error?.name !== 'AbortError' && !(error instanceof ProtocolError) && !this.#mediaQueue.has(planned.file)) {
+          this.#mediaQueue.set(planned.file, { ...planned, readyAt: performance.now() + bgmRetryMs });
+        }
+      })
       .finally(() => { this.#mediaActive = undefined; this.#runMediaQueue(); });
   }
 
   stopMediaReadAhead() {
     this.#mediaStopped = true;
+    clearTimeout(this.#mediaTimer);
     this.#mediaQueue.clear();
     this.#mediaActive?.controller.abort();
   }
@@ -294,12 +364,13 @@ export class RemotePakStore {
       file.nextMovieOffset = end;
     }
     let cursor = offset;
+    let exact = false;
     while (cursor < end) {
       hint?.signal?.throwIfAborted();
       // Reserve holes before awaiting I/O. Concurrent readers can join a pending
       // interval even when their requested start or end differs from its owner.
       let covering;
-      let next = Math.max(end, audioEnd, offset + Math.min(readAhead, file.size - offset));
+      let next = exact ? end : Math.max(end, audioEnd, offset + Math.min(readAhead, file.size - offset));
       // Startup bundles are verified against the mounted object's identity
       // and outlive the ordinary LRU. Copy a hit directly or stop the next
       // range at its boundary, including for speculative reads.
@@ -315,21 +386,32 @@ export class RemotePakStore {
         }
         next = Math.min(next, bundled.start);
       }
-      const wide = audioEnd > end || readAhead > length || hint?.member || hint?.media;
-      const consider = (interval, pending) => {
-        if (interval.controller?.signal.aborted || interval.key !== file.key || interval.end <= cursor) return;
-        if (interval.start > cursor) { if (pending || !wide) next = Math.min(next, interval.start); }
+      const wide = !exact && (audioEnd > end || readAhead > length || hint?.member || hint?.media);
+      for (const interval of this.#cached.keys()) {
+        if (interval.key !== file.key || interval.end <= cursor) continue;
+        if (interval.start > cursor) { if (!wide) next = Math.min(next, interval.start); }
         else if (!covering || interval.end > covering.end) covering = interval;
-      };
-      for (const interval of this.#cached.keys()) consider(interval);
-      for (const interval of this.#pending) consider(interval, true);
-      if (!hint && !covering?.bytes) this.#prioritize(path, cursor, end);
-      if (covering?.controller?.signal.aborted) continue;
+      }
+      // Verified bytes always win over a wider pending interval.
+      if (!covering) for (const interval of this.#pending) {
+        if (interval.controller?.signal.aborted || interval.key !== file.key || interval.end <= cursor) continue;
+        const hit = !hint && interval.cacheHits?.find(part => part.start <= cursor && part.end > cursor);
+        if (hit) { covering = hit; break; }
+        if (interval.start > cursor) next = Math.min(next, interval.start);
+        else if (!covering || interval.end > covering.end) covering = interval;
+      }
+      if (!hint && !covering?.bytes) this.#prioritize(file, cursor, end, covering);
+      if (covering?.controller?.signal.aborted) { exact = true; continue; }
+      if (!hint && covering?.cacheLookup) {
+        await covering.cacheLookup;
+        if (covering.controller.signal.aborted) exact = true;
+        continue;
+      }
       if (!covering) {
         if (hint && this.#foreground) throw new DOMException('Foreground read in progress', 'AbortError');
         const limit = hint && !hint.media && !hint.member ? Math.min(this.#chunkSize, 512 * 1024) : this.#chunkSize;
         const stop = cursor + Math.min(next - cursor, limit);
-        covering = this.#reserve(file, cursor, stop, stop > end, hint);
+        covering = this.#reserve(file, cursor, stop, stop > end, hint, Math.min(end, stop));
       }
       if (hint?.picture) covering.picture = true;
       if (this.#cached.delete(covering)) this.#cached.set(covering, true);
@@ -339,7 +421,7 @@ export class RemotePakStore {
       } catch (error) {
         // Failed speculation must never fail an overlapping foreground read.
         if (covering.hint && !hint) {
-          if (covering.media) { audioEnd = 0; readAhead = 0; }
+          exact = true;
           continue;
         }
         if (!covering.speculative) throw error;
@@ -348,19 +430,18 @@ export class RemotePakStore {
         file.exactBytes = 64 * 1024;
         file.windowLimit = Math.max(1, Math.floor((covering.end - covering.start) / 2));
         file.retryAfter = performance.now() + 30000;
-        audioEnd = 0;
-        readAhead = 0;
-        nextMovieWindow = 0;
+        exact = true;
         continue;
       }
       const stop = Math.min(end, covering.end);
+      if (stop <= cursor) continue; // An OPFS hit may have shortened the planned range.
       if (!hint) {
         if (covering.hint) this.#prefetch.demandBytesFromHints += stop - cursor;
         if (covering.picture && this.#cached.has(covering)) this.#touchImage(covering);
       }
       output.set(bytes.subarray(cursor - covering.start, stop - covering.start), cursor - offset);
       cursor = stop;
-      if (nextMovieWindow && cursor === end && covering.end < file.size &&
+      if (!exact && nextMovieWindow && cursor === end && covering.end < file.size &&
           covering.end - end <= nextMovieWindow / 2 && file.moviePrefetchOffset !== covering.end) {
         file.moviePrefetchOffset = covering.end;
         this.#prefetchMedia(file, covering.end, Math.min(file.size, covering.end + nextMovieWindow));
@@ -382,15 +463,19 @@ export class RemotePakStore {
     }
   }
 
-  #reserve(file, start, end, speculative, hint) {
-    const interval = { member: !!hint?.member, media: !!hint?.media, path: file.path, key: file.key, start, end, speculative, hint: !!hint,
+  #reserve(file, start, end, speculative, hint, requiredEnd) {
+    const interval = { member: !!hint?.member, media: !!hint?.media, key: file.key, start, end, speculative, hint: !!hint,
+      requiredEnd: hint ? end : requiredEnd,
       picture: hint?.picture || /(?:^|\/)(?:(?:bak|char)\.pak$|(?:bak|char)\/)/i.test(file.path),
       controller: hint ? new AbortController() : undefined };
     const cancel = () => { if (!interval.claimed) interval.controller.abort(); };
     hint?.signal?.addEventListener('abort', cancel, { once: true });
+    let finishLookup;
+    if (hint && this.#persistent) interval.cacheLookup = new Promise(resolve => { finishLookup = resolve; });
     this.#pending.add(interval);
-    interval.promise = this.#load(file, start, end, interval)
+    interval.promise = this.#load(file, start, end, interval, finishLookup)
       .then(bytes => {
+        interval.end = start + bytes.length;
         file.audio?.observe(start, bytes);
         file.kcap?.observe(start, bytes, file.size);
         if (bytes.length <= this.#byteLimit && this.#entryLimit > 0) {
@@ -412,6 +497,9 @@ export class RemotePakStore {
         return bytes;
       })
       .finally(() => {
+        finishLookup?.();
+        interval.cacheHits = undefined;
+        interval.cacheLookup = undefined;
         clearTimeout(interval.deadline);
         hint?.signal?.removeEventListener('abort', cancel);
         if (!hint || interval.claimed) this.#lastDemand = performance.now();
@@ -420,14 +508,23 @@ export class RemotePakStore {
     return interval;
   }
 
-  async #load(file, start, end, interval) {
+  async #load(file, start, end, interval, finishLookup) {
+    const signal = interval.controller?.signal;
     if (this.#active >= this.#concurrency) {
-      await new Promise(resolve => this.#waiters.push(resolve));
+      await new Promise((resolve, reject) => {
+        const cancel = () => {
+          this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
+          reject(signal.reason);
+        };
+        const waiter = { interval, wake() { signal?.removeEventListener('abort', cancel); resolve(); } };
+        signal?.throwIfAborted();
+        signal?.addEventListener('abort', cancel, { once: true });
+        this.#waiters.push(waiter);
+      });
     } else {
       this.#active++;
     }
     try {
-      const signal = interval.controller?.signal;
       signal?.throwIfAborted();
       const hits = [];
       for (const range of this.#cached.keys()) {
@@ -438,7 +535,7 @@ export class RemotePakStore {
       if (this.#persistent) {
         try {
           if (this.#persistent.findAll) {
-            hits.push(...await this.#persistent.findAll(file.key, start, end, signal));
+            hits.push(...await this.#persistent.findAll(file.key, start, end, signal, interval.requiredEnd));
           } else {
             for (let at = start; at < end;) {
               const hit = await this.#persistent.find(file.key, at, end, signal);
@@ -450,16 +547,28 @@ export class RemotePakStore {
         } catch { /* OPFS is an optional cache. */ }
       }
       signal?.throwIfAborted();
-      if (!hits.length && !this.#persistent) return await this.#download(file, start, end, interval);
+      if (!hits.length && !this.#persistent) {
+        interval.bytesLeft = end - start;
+        return await this.#download(file, start, end, interval);
+      }
+      const checked = hits.filter(hit => validHit(hit, start, end)).sort((a, b) => a.start - b.start);
+      if (finishLookup) {
+        interval.cacheHits = checked.map(hit => ({ ...hit, end: hit.start + hit.bytes.length }));
+        interval.cacheLookup = undefined;
+        finishLookup();
+      }
       const result = new Uint8Array(end - start);
       const gaps = [];
       let cursor = start;
-      for (const hit of hits.filter(h => validHit(h, start, end)).sort((a, b) => a.start - b.start)) {
+      for (const hit of checked) {
         if (hit.start > cursor) gaps.push([cursor, hit.start]);
         result.set(hit.bytes, hit.start - start);
         cursor = Math.max(cursor, hit.start + hit.bytes.length);
       }
       if (cursor < end) gaps.push([cursor, end]);
+      // A verified prefix that satisfies this read can be returned without
+      // downloading any widened tail. The next demand can plan it afresh.
+      if (gaps.length && gaps[0][0] >= interval.requiredEnd) return result.slice(0, gaps[0][0] - start);
       // Old versions persisted 4 KiB holes. Keep up to seven substantial
       // cached islands, then bridge the tiny ones. This caps sparse requests
       // while preserving multi-MiB hits even when only a few bytes are missing.
@@ -474,19 +583,31 @@ export class RemotePakStore {
         }
         gaps.splice(0, gaps.length, ...merged);
       }
+      interval.bytesLeft = gaps.reduce((total, [from, to]) => total + to - from, 0);
       for (const [from, to] of gaps) {
         const bytes = await this.#download(file, from, to, interval);
         result.set(bytes, from - start);
         signal?.throwIfAborted();
-        try { await this.#persistent?.put(file.key, from, bytes, signal); } catch { /* Quota or unsupported. */ }
+        this.#persist(file.key, from, bytes);
       }
       signal?.throwIfAborted();
       return result;
     } finally {
-      const next = this.#waiters.shift();
-      if (next) next();
+      const priority = this.#waiters.findIndex(({ interval: waiting }) => !waiting.hint || waiting.claimed);
+      const [next] = this.#waiters.splice(Math.max(0, priority), 1);
+      if (next) next.wake();
       else this.#active--;
     }
+  }
+
+  #persist(key, start, bytes) {
+    if (!this.#persistent || this.#cacheWriteCount >= maxCacheWrites ||
+        this.#cacheWriteBytes + bytes.length > Math.max(this.#byteLimit, this.#chunkSize)) return;
+    ++this.#cacheWriteCount;
+    this.#cacheWriteBytes += bytes.length;
+    this.#cacheWrites = this.#cacheWrites.then(() => this.#persistent.put(key, start, bytes))
+      .catch(() => { /* Quota or unsupported. */ })
+      .finally(() => { --this.#cacheWriteCount; this.#cacheWriteBytes -= bytes.length; });
   }
 
   async #download(file, start, end, interval) {
@@ -498,8 +619,12 @@ export class RemotePakStore {
       signal?.addEventListener('abort', abort, { once: true });
       const timeout = new DOMException('Timed out fetching a PAK range', 'TimeoutError');
       let timer;
-      const progress = () => {
+      const progress = (bytes = 0) => {
         clearTimeout(timer);
+        if (bytes) {
+          interval.bytesLeft -= bytes;
+          interval.lastByte = performance.now();
+        }
         timer = setTimeout(() => controller.abort(timeout), this.#timeout);
       };
       progress();
@@ -507,7 +632,7 @@ export class RemotePakStore {
         ++this.#fetchAttempts;
         const response = await this.#fetch(file.url, {
           headers: { Range: `bytes=${start}-${end - 1}` }, signal: controller.signal, cache: 'no-store',
-          ...(interval.hint && { priority: 'low' }),
+          ...(interval.hint && !interval.claimed && { priority: 'low' }),
         });
         if (response.status !== 206) {
           discard(response);
@@ -537,8 +662,8 @@ export class RemotePakStore {
         }
         return bytes;
       } catch (error) {
-        if (signal?.aborted) ++this.#abortedAttempts;
-        else ++this.#failedAttempts;
+        if (signal?.aborted) { ++this.#abortedAttempts; throw signal.reason; }
+        ++this.#failedAttempts;
         if (interval.hint || interval.speculative || error instanceof ProtocolError || attempt >= this.#retries)
           throw controller.signal.reason === timeout ? timeout : error;
       } finally {

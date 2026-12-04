@@ -217,6 +217,7 @@ class AudioReadAhead {
     if (!consecutive || head) {
       track.offered = undefined; track.follow = undefined;
       track.runStart = start;
+      track.run = (track.run ?? 0) + 1;
     }
     track.next = start + length;
     const runBytes = track.next - track.runStart;
