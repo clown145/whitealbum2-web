@@ -56,7 +56,7 @@ try {
                 body:'export default async options => { window.fixture = options; }'});
         }
         if (url.pathname === '/startup/index.json') indexGETs++;
-        if (url.pathname.startsWith('/startup/') && url.pathname.endsWith('.bin')) {
+        if (url.pathname.startsWith('/startup/') && /\.bin(?:\.gz)?$/.test(url.pathname)) {
             bundles.push(url.pathname);
             if (failOnce && !failedPack) {
                 failedPack = url.pathname;

@@ -4,7 +4,7 @@ if(NOT EMSCRIPTEN)
     message(FATAL_ERROR "Use emcmake for the browser movie check")
 endif()
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
-add_compile_options(-pthread -fexceptions)
+add_compile_options(-pthread -msimd128 -fwasm-exceptions)
 add_library(wa2_engine STATIC "${root}/engine/pcm_audio.cpp" "${root}/engine/pcm_stream.cpp")
 target_compile_features(wa2_engine PUBLIC cxx_std_20)
 include("${root}/engine/movie.cmake")
@@ -12,7 +12,7 @@ add_executable(movie-check main.cpp "${root}/platform/file_io.cpp" "${root}/plat
 target_include_directories(movie-check PRIVATE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")
 set_source_files_properties("${root}/platform/web/game-files.cpp" PROPERTIES COMPILE_OPTIONS "-fno-rtti")
 target_link_libraries(movie-check PRIVATE wa2_movie)
-target_link_options(movie-check PRIVATE -pthread -fexceptions -sWASMFS=1 -sPROXY_TO_PTHREAD=1
+target_link_options(movie-check PRIVATE -pthread -msimd128 -fwasm-exceptions -sWASMFS=1 -sPROXY_TO_PTHREAD=1
     -sPTHREAD_POOL_SIZE=4 -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker)
 set_target_properties(movie-check PROPERTIES SUFFIX ".mjs")
 configure_file("${root}/platform/web/remote-pak.mjs" remote-pak.mjs COPYONLY)

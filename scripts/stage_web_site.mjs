@@ -23,7 +23,7 @@ const mime = new Map([
 
 export function webContentType(name) {
     if (name === inventory.startupIndex) return mime.get('.json');
-    if (/^startup\/[0-9a-f]{64}\.bin$/.test(name)) return 'application/octet-stream';
+    if (/^startup\/[0-9a-f]{64}\.bin(?:\.gz)?$/.test(name)) return 'application/octet-stream';
     if (/^[a-zA-Z0-9_.-]+$/.test(name)) return mime.get(extname(name));
 }
 
@@ -89,7 +89,9 @@ async function stageDeploy(output, { wasmDir, titleResources, startupResources, 
             throw new Error('Generated startup index does not match site-config.mjs');
         const folder = dirname(inventory.startupIndex);
         publish.push(folder + '/', inventory.startupIndex);
-        for (const bundle of new Set(index.bundles.map(({ sha256 }) => sha256))) publish.push(`${folder}/${bundle}.bin`);
+        const bundleFiles = new Set(index.bundles.map(({ sha256, encoding }) =>
+            `${folder}/${sha256}${encoding === 'gzip' ? '.bin.gz' : '.bin'}`));
+        for (const file of bundleFiles) publish.push(file);
     }
     await writeFile(join(output, '.assetsignore'), ['*', ...publish.map(asset => `!${asset}`), ''].join('\n'));
 }

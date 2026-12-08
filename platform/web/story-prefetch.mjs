@@ -394,7 +394,6 @@ export class StoryPrefetch {
         try {
             await this.#fill(jobs, index, active);
             if (ui) this.#uiRetryDelay = 0;
-            else await this.#store.settleCacheWrites?.(active.controller.signal);
         } catch (error) {
             if (!active.controller.signal.aborted && error instanceof WindowFull) {
                 (near ? this.#deferredNear : this.#blocked).add(jobs[index].key);

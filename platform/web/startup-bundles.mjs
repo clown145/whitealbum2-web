@@ -57,7 +57,9 @@ function validateIndex(bytes, profile) {
   for (const bundle of index.bundles) {
     if (
       !digestPattern.test(bundle.sha256) || known.has(bundle.sha256) || !Number.isInteger(bundle.size) ||
-      bundle.size < 1 || bundle.size > 8 * MiB || !Array.isArray(bundle.spans)
+      bundle.size < 1 || bundle.size > 8 * MiB || !Array.isArray(bundle.spans) ||
+      (bundle.encoding !== undefined && (bundle.encoding !== 'gzip' || !Number.isInteger(bundle.wireSize) ||
+        bundle.wireSize < 1 || bundle.wireSize > bundle.size))
     ) throw Error('Invalid startup bundle');
     known.add(bundle.sha256);
     let used = 0;
@@ -152,9 +154,18 @@ async function download(url, limit, exact, signal, fetcher, update, cacheMode) {
   }
 }
 
+async function inflateGzip(compressed, limit, signal) {
+  if (typeof globalThis.DecompressionStream !== 'function') {
+    throw Error('Browser lacks DecompressionStream for compressed startup bundles');
+  }
+  const stream = new Response(compressed).body.pipeThrough(new globalThis.DecompressionStream('gzip'));
+  return await bodyBytes(new Response(stream), limit, true, signal);
+}
+
 // Persist the index under its pinned digest as well, so reopening
 // a previously verified build does not need to revalidate even that small URL.
-async function verifiedContent({ disk, locks, key, address, hash, limit, exact, signal, fetcher, progress }) {
+async function verifiedContent({ disk, locks, key, address, hash, limit, wireLimit, encoding, exact, signal, fetcher, progress }) {
+  const expectedWire = wireLimit ?? limit;
   const acquire = async () => {
     const cached = await disk?.match(key).catch(() => undefined);
     if (cached) {
@@ -162,7 +173,7 @@ async function verifiedContent({ disk, locks, key, address, hash, limit, exact, 
         const bytes = await bodyBytes(cached, limit, exact, signal);
         if (await sha256(bytes) === hash) {
           signal.throwIfAborted();
-          progress?.({ loaded: bytes.length, cached: bytes.length, downloaded: 0 });
+          progress?.({ loaded: expectedWire, cached: expectedWire, downloaded: 0 });
           return bytes;
         }
       } catch {
@@ -170,15 +181,16 @@ async function verifiedContent({ disk, locks, key, address, hash, limit, exact, 
       }
       await disk.delete(key).catch(() => {});
     }
-    const bytes = await download(
+    const downloaded = await download(
       address,
-      limit,
+      expectedWire,
       exact,
       signal,
       fetcher,
       (loaded) => progress?.({ loaded, cached: 0, downloaded: loaded }),
       exact ? 'no-store' : 'no-cache',
     );
+    const bytes = encoding === 'gzip' ? await inflateGzip(downloaded, limit, signal) : downloaded;
     if (await sha256(bytes) !== hash) {
       throw Object.assign(Error('Startup content digest mismatch'), { badDigest: true });
     }
@@ -318,9 +330,10 @@ export function createStartupBundleLoader(
   }
 
   function readBundle(bundle, address, disk, signal, progress) {
+    const expectedWire = bundle.wireSize ?? bundle.size;
     const memory = verified.get(bundle.sha256);
     if (memory) {
-      progress({ loaded: bundle.size, cached: bundle.size, downloaded: 0 });
+      progress({ loaded: expectedWire, cached: expectedWire, downloaded: 0 });
       return memory;
     }
     return share(
@@ -334,6 +347,8 @@ export function createStartupBundleLoader(
           address,
           hash: bundle.sha256,
           limit: bundle.size,
+          wireLimit: expectedWire,
+          encoding: bundle.encoding,
           exact: true,
           signal: sharedSignal,
           fetcher,
@@ -382,7 +397,7 @@ export function createStartupBundleLoader(
       if (!matched || source.size !== entry.size) return result('incompatible');
       files.set(entry.path, { ...entry, url: matched, etag: source.etag, spans: [] });
     }
-    const total = index.bundles.reduce((n, b) => n + b.size, 0);
+    const total = index.bundles.reduce((n, b) => n + (b.wireSize ?? b.size), 0);
     const errors = [];
     const progress = index.bundles.map(() => ({ loaded: 0, downloaded: 0, cached: 0, ready: false }));
     const report = () =>
@@ -396,7 +411,8 @@ export function createStartupBundleLoader(
       });
     report();
     await Promise.all(index.bundles.map(async (bundle, i) => {
-      const address = new URL(bundle.sha256 + '.bin', url).href;
+      const suffix = bundle.encoding === 'gzip' ? '.bin.gz' : '.bin';
+      const address = new URL(bundle.sha256 + suffix, url).href;
       const state = progress[i];
       let bytes;
       try {
@@ -421,7 +437,7 @@ export function createStartupBundleLoader(
         cursor += length;
       }
       state.ready = true;
-      state.loaded = bundle.size;
+      state.loaded = bundle.wireSize ?? bundle.size;
       report();
     }));
     signal?.throwIfAborted();

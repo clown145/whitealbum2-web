@@ -33,8 +33,8 @@ if(missing)
     message(FATAL_ERROR "Missing prepared shared AOT game inputs:\n  ${details}\nRestore the same authorized generated source and data trees used by the released hosts, then reconfigure.")
 endif()
 
-add_compile_options(-pthread "$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
-add_link_options(-pthread -fexceptions)
+add_compile_options(-pthread -msimd128 "$<$<COMPILE_LANGUAGE:CXX>:-fwasm-exceptions>")
+add_link_options(-pthread -msimd128 -fwasm-exceptions)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
@@ -70,11 +70,16 @@ target_include_directories(wa2-game PRIVATE "${EMSCRIPTEN_ROOT_PATH}/system/lib/
 set_source_files_properties("${root}/platform/web/game-files.cpp" PROPERTIES COMPILE_OPTIONS "-fno-rtti")
 target_link_libraries(wa2-game PRIVATE wa2_function_process SDL2-static GL)
 target_link_options(wa2-game PRIVATE
+    "$<$<CONFIG:Release>:-O2>"
+    "$<$<CONFIG:MinSizeRel>:-Oz>"
+    "$<$<CONFIG:RelWithDebInfo>:-O2>"
+    --extern-post-js "${CMAKE_CURRENT_SOURCE_DIR}/runtime-meta.mjs"
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker
-    -sWASMFS=1 -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=4 -sEXIT_RUNTIME=1
+    -sWASMFS=1 -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=5 -sEXIT_RUNTIME=1
     -sOFFSCREEN_FRAMEBUFFER=1 -sOFFSCREENCANVAS_SUPPORT=0
     -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2 -sGL_ENABLE_GET_PROC_ADDRESS=1
-    -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=2097152)
+    -sINITIAL_MEMORY=134217728 -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=2097152)
+set_property(TARGET wa2-game APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime-meta.mjs")
 set_target_properties(wa2-game PROPERTIES SUFFIX ".mjs" RUNTIME_OUTPUT_DIRECTORY "${site}")
 add_dependencies(wa2-game wa2-web-shell)
 

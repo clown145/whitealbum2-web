@@ -132,3 +132,68 @@ test('one planned asset bridges many legacy holes and reopens fully from verifie
   assert.deepEqual(await make().read(file.path, 0, file.size), data);
   assert.equal(calls.length, 1);
 });
+
+test('OPFS uses shared read locks, skips redundant scans on misses and serves local hits while network slots are full', async () => {
+  const { RemotePakStore } = await import('../platform/web/remote-pak.mjs');
+  const { options } = memoryDirectory();
+  let scans = 0;
+  const lockModes = [];
+  const origStorage = options.storage;
+  const wrappedOptions = {
+    storage: {
+      async getDirectory() {
+        const root = await origStorage.getDirectory();
+        return {
+          async getDirectoryHandle(name, opts) {
+            const dir = await root.getDirectoryHandle(name, opts);
+            return {
+              ...dir,
+              keys() { ++scans; return dir.keys(); },
+            };
+          },
+        };
+      },
+    },
+    locks: {
+      request(name, opts, action) {
+        lockModes.push(opts?.mode ?? 'exclusive');
+        return action();
+      },
+    },
+  };
+  const cache = new OpfsRangeCache(wrappedOptions);
+  const payload = Uint8Array.from({ length: 64 * 1024 }, (_, i) => i & 255);
+  await cache.put('k1', 0, payload);
+  scans = 0;
+  lockModes.length = 0;
+  // Cold miss on an uncached key should skip OPFS directory scan and lock entirely.
+  assert.equal(await cache.find('k-miss', 0, 16), null);
+  assert.equal(scans, 0);
+  assert.deepEqual(lockModes, []);
+  // Cache hit uses shared lock and no extra directory scan.
+  assert.deepEqual((await cache.find('k1', 100, 116)).bytes, payload.subarray(100, 116));
+  assert.equal(scans, 0);
+  assert.deepEqual(lockModes, ['shared']);
+
+  // A local OPFS hit must complete even when maxConcurrentRequests network slots are saturated.
+  const fileA = { path: 'a.pak', size: 64 * 1024, url: 'https://example.test/a', etag: '"a"' };
+  const fileB = { path: 'b.pak', size: 64 * 1024, url: 'https://example.test/b', etag: '"b"' };
+  await cache.put(JSON.stringify([fileB.url, fileB.etag, fileB.size]), 0, payload);
+  const blockNetwork = Promise.withResolvers();
+  const store = new RemotePakStore({ version: 1, files: [fileA, fileB] }, {
+    maxConcurrentRequests: 1,
+    persistentCache: cache,
+    fetch: async () => {
+      await blockNetwork.promise;
+      return new Response(payload.subarray(0, 16), {
+        status: 206,
+        headers: { ETag: fileA.etag, 'Content-Range': `bytes 0-15/${fileA.size}` },
+      });
+    },
+  });
+  const blocked = store.read(fileA.path, 0, 16);
+  const cachedHit = await store.read(fileB.path, 0, 16);
+  assert.deepEqual(cachedHit, payload.subarray(0, 16));
+  blockNetwork.resolve();
+  assert.deepEqual(await blocked, payload.subarray(0, 16));
+});

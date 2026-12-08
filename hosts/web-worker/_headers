@@ -13,3 +13,7 @@
 /startup/*.bin
   Content-Type: application/octet-stream
   Cache-Control: public, max-age=31536000, immutable
+
+/startup/*.bin.gz
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable

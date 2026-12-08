@@ -190,6 +190,32 @@ class Graphics final:public wa2::graphics::MoviePresenter {
     std::uint64_t state_applies{},state_cache_hits{},framebuffer_checks{},texture_only_applies{};
     std::uint64_t sampler_parameter_calls{},sampler_parameter_skips{},frame_error_checks{};
     std::uint64_t context_rebinds{},context_reuses{},context_free_calls{};
+    unsigned active_texture_unit_{~0u};
+    std::array<GLuint,32> bound_texture_2d_{};
+    bool gl_error_pending_{true};
+    void invalidate_texture_bindings(){active_texture_unit_=~0u;bound_texture_2d_.fill(~GLuint(0));}
+    void set_active_texture(unsigned unit){
+        if(active_texture_unit_!=unit){gl.ActiveTexture(GL_TEXTURE0+unit);active_texture_unit_=unit;}
+    }
+    void bind_texture_2d(GLuint id){
+        if(active_texture_unit_<bound_texture_2d_.size()){
+            if(bound_texture_2d_[active_texture_unit_]==id)return;
+            bound_texture_2d_[active_texture_unit_]=id;
+        }
+        gl.BindTexture(GL_TEXTURE_2D,id);
+    }
+    void forget_texture_2d(GLuint id){
+        for(auto& bound:bound_texture_2d_)if(bound==id)bound=0;
+    }
+    void check_gl_error(const char* prefix,bool force=false){
+#ifdef __EMSCRIPTEN__
+        if(!force && !gl_error_pending_ && !frame_trace.enabled)return;
+#endif
+        ++frame_error_checks;
+        const auto error=gl.GetError();
+        gl_error_pending_=false;
+        if(error)stop(std::string(prefix)+std::to_string(error));
+    }
     bool sampler_cache_enabled{true};
     int requested_swap_interval{},actual_swap_interval{},swap_interval_result{};
     std::vector<FixedVertex> pending_vertices;Res pending_target;
@@ -250,7 +276,7 @@ class Graphics final:public wa2::graphics::MoviePresenter {
         if(stopped || std::this_thread::get_id()!=thread)stop("foreign thread or stopped backend");
         if(context && needs_context){
             if(SDL_GL_GetCurrentContext()!=context || SDL_GL_GetCurrentWindow()!=window){
-                if(SDL_GL_MakeCurrent(window,context))stop(SDL_GetError());++context_rebinds;
+                if(SDL_GL_MakeCurrent(window,context))stop(SDL_GetError());++context_rebinds;invalidate_texture_bindings();
             }else ++context_reuses;
             MOJOSHADER_glMakeContextCurrent(mojo);
             queued_without_context_check=false;
@@ -296,19 +322,19 @@ class Graphics final:public wa2::graphics::MoviePresenter {
         case D3DFMT_A8:q[0]=c[3];return;case D3DFMT_L8:q[0]=c[0];return;case D3DFMT_A8L8:q[0]=c[0];q[1]=c[3];return;default:return;}
         q[0]=std::uint8_t(v);q[1]=std::uint8_t(v>>8);
     }
-    std::shared_ptr<Texture> new_texture(){auto t=std::make_shared<Texture>();gl.GenTextures(1,&t->id);const auto id=t->id;t->cleanup=[this,id]{gl.DeleteTextures(1,&id);};textures_alive.add(t);return t;}
+    std::shared_ptr<Texture> new_texture(){auto t=std::make_shared<Texture>();gl.GenTextures(1,&t->id);const auto id=t->id;t->cleanup=[this,id]{forget_texture_2d(id);gl.DeleteTextures(1,&id);};textures_alive.add(t);return t;}
     std::shared_ptr<ImageData> new_image(U32 w,U32 h,D3DFORMAT f,U32 usage,U32 pool,std::shared_ptr<Texture> t={},U32 level=0){
-        applied.reset();
+        applied.reset();gl_error_pending_=true;
         const auto bytes=std::uint64_t(w)*h*(depth_format(f)?4:bpp(f));if(!w || !h || w>U32(max_texture) || h>U32(max_texture) || !bytes || bytes>MaxBytes)stop("unsupported image size/format "+std::to_string(U32(f)));
         auto i=std::make_shared<ImageData>();i->width=w;i->height=h;i->format=f;i->usage=usage;i->pool=pool;i->level=level;i->bytes.resize(std::size_t(bytes));i->texture=t?t:new_texture();
-        gl.ActiveTexture(GL_TEXTURE0);gl.BindTexture(GL_TEXTURE_2D,i->texture->id);
+        set_active_texture(0);bind_texture_2d(i->texture->id);
         if(depth_format(f))gl.TexImage2D(GL_TEXTURE_2D,level,GL_DEPTH24_STENCIL8,w,h,0,GL_DEPTH_STENCIL,GL_UNSIGNED_INT_24_8,nullptr);
         else gl.TexImage2D(GL_TEXTURE_2D,level,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
         gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);i->texture->parameters.reset();images.add(i);return i;
     }
     void fbo(const std::shared_ptr<ImageData>& i){
         applied.reset();
-        if(!i->fbo){gl.GenFramebuffers(1,&i->fbo);const auto id=i->fbo;i->cleanup=[this,id]{gl.DeleteFramebuffers(1,&id);};
+        if(!i->fbo){gl_error_pending_=true;gl.GenFramebuffers(1,&i->fbo);const auto id=i->fbo;i->cleanup=[this,id]{gl.DeleteFramebuffers(1,&id);};
             gl.BindFramebuffer(GL_FRAMEBUFFER,i->fbo);gl.FramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,i->texture->id,i->level);
             ++framebuffer_checks;if(gl.CheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)stop("incomplete framebuffer");
         }else gl.BindFramebuffer(GL_FRAMEBUFFER,i->fbo);
@@ -326,9 +352,13 @@ class Graphics final:public wa2::graphics::MoviePresenter {
                 wa2::image::transfer_bgr24(pixels,std::size_t(i->width)*4,wa2::image::PixelOrder::rgba8,i->bytes,std::size_t(i->width)*3,i->width,i->height);}
             else{const auto size=bpp(i->format);for(std::size_t n=0;n<pixels.size()/4;++n){const auto c=decode(data+n*size,i->format);std::copy(c.begin(),c.end(),pixels.data()+n*4);}}
             data=pixels.data();}
-        GLint active=0,binding=0;gl.GetIntegerv(GL_ACTIVE_TEXTURE,&active);gl.ActiveTexture(GL_TEXTURE0);gl.GetIntegerv(GL_TEXTURE_BINDING_2D,&binding);gl.BindTexture(GL_TEXTURE_2D,i->texture->id);gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);
+        const unsigned previous_unit=active_texture_unit_;
+        const GLuint previous_binding=bound_texture_2d_[0];
+        set_active_texture(0);bind_texture_2d(i->texture->id);gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);
         gl.TexSubImage2D(GL_TEXTURE_2D,i->level,0,0,i->width,i->height,GL_RGBA,GL_UNSIGNED_BYTE,data);
-        gl.BindTexture(GL_TEXTURE_2D,GLuint(binding));gl.ActiveTexture(GLenum(active));i->cpu_dirty=false;
+        if(previous_binding!=~GLuint(0))bind_texture_2d(previous_binding);
+        if(previous_unit<bound_texture_2d_.size())set_active_texture(previous_unit);
+        i->cpu_dirty=false;
     }
     void download(const std::shared_ptr<ImageData>& i){if(!i->gpu_dirty)return;fbo(i);gl.PixelStorei(GL_PACK_ALIGNMENT,1);
         const bool bgra=i->format==D3DFMT_A8R8G8B8 || i->format==D3DFMT_X8R8G8B8,rgba32=i->format==D3DFMT_A8B8G8R8 || i->format==D3DFMT_X8B8G8R8;
@@ -437,6 +467,7 @@ MOJOSHADER_glShader* Graphics::assemble_shader(const std::string& source){
     auto* shader=MOJOSHADER_glCompileShader(reinterpret_cast<const unsigned char*>(code->output),
         unsigned(code->output_len),nullptr,0,nullptr,0);
     if(!shader)stop(std::string("fixed shader compilation: ")+MOJOSHADER_glGetError()+" "+transform_error);
+    gl_error_pending_=true;
     return shader;
 }
 MOJOSHADER_glShader* Graphics::fixed_pixel(bool batched){
@@ -523,6 +554,7 @@ U32 Graphics::init(U32 pp,U32 focus){
     window=host->acquire(presentation[7]?presentation[7]:focus,presentation[0],presentation[1],presentation[8]!=0);
     if(!window)stop("device requires an SDL OpenGL window");
     context=SDL_GL_CreateContext(window);if(!context)stop(SDL_GetError());
+    active_texture_unit_=0;bound_texture_2d_.fill(0);gl_error_pending_=true;
     gl.init(host->embedded_gl());gl.GetIntegerv(GL_MAX_TEXTURE_SIZE,&max_texture);
     GLint texture_units{};gl.GetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&texture_units);
     bool gradients=gl.embedded;
@@ -721,7 +753,13 @@ U32 Graphics::device(unsigned slot,Args a){switch(slot){
     case 30:{auto src=image(get(a[1],Kind::surface)),dst=image(get(a[3],Kind::surface));auto sr=rectangle(a[2],src);POINT pt=a[4]?read<POINT>(p,a[4]):POINT{};if(!valid(sr,src->width,src->height))return U32(D3DERR_INVALIDCALL);download(src);return copy(dst,{pt.x,pt.y,pt.x+sr.right-sr.left,pt.y+sr.bottom-sr.top},src->bytes.data(),src->width*bpp(src->format),src->format,sr,1,0);}
     case 31:{auto src=get(a[1],Kind::texture),dst=get(a[2],Kind::texture);if(src->levels.size()!=dst->levels.size())return U32(D3DERR_INVALIDCALL);for(unsigned n=0;n<src->levels.size();++n){auto s=image(src,n),d=image(dst,n);download(s);const auto hr=copy(d,rectangle(0,d),s->bytes.data(),s->width*bpp(s->format),s->format,rectangle(0,s),1,0);if(hr)return hr;}return 0;}
     case 32:{auto src=image(get(a[1],Kind::surface)),dst=image(get(a[2],Kind::surface));if(src->width!=dst->width || src->height!=dst->height || src->format!=dst->format)return U32(D3DERR_INVALIDCALL);download(src);dst->bytes=src->bytes;dst->cpu_dirty=true;dst->gpu_dirty=false;return 0;}
-    case 34:{auto src=image(get(a[1],Kind::surface)),dst=image(get(a[3],Kind::surface));auto sr=rectangle(a[2],src),dr=rectangle(a[4],dst);if(src==dst || !valid(sr,src->width,src->height) || !valid(dr,dst->width,dst->height) || depth_format(src->format) || depth_format(dst->format))return U32(D3DERR_INVALIDCALL);upload(src);upload(dst);fbo(src);fbo(dst);gl.BindFramebuffer(GL_READ_FRAMEBUFFER,src->fbo);gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,dst->fbo);gl.Disable(GL_SCISSOR_TEST);gl.BlitFramebuffer(sr.left,sr.top,sr.right,sr.bottom,dr.left,dr.top,dr.right,dr.bottom,GL_COLOR_BUFFER_BIT,a[5]==D3DTEXF_LINEAR?GL_LINEAR:GL_NEAREST);if(gl.GetError())stop("framebuffer blit failed");if(!alpha_format(dst->format)){gl.BindFramebuffer(GL_FRAMEBUFFER,dst->fbo);gl.ColorMask(0,0,0,1);gl.ClearColor(0,0,0,1);gl.Clear(GL_COLOR_BUFFER_BIT);}dst->gpu_dirty=true;dst->cpu_dirty=false;last_blit_source=sr;last_blit_destination=dr;last_source_width=src->width;last_source_height=src->height;last_destination_width=dst->width;last_destination_height=dst->height;return 0;}
+    case 34:{auto src=image(get(a[1],Kind::surface)),dst=image(get(a[3],Kind::surface));auto sr=rectangle(a[2],src),dr=rectangle(a[4],dst);if(src==dst || !valid(sr,src->width,src->height) || !valid(dr,dst->width,dst->height) || depth_format(src->format) || depth_format(dst->format))return U32(D3DERR_INVALIDCALL);upload(src);upload(dst);fbo(src);fbo(dst);gl.BindFramebuffer(GL_READ_FRAMEBUFFER,src->fbo);gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,dst->fbo);gl.Disable(GL_SCISSOR_TEST);gl.BlitFramebuffer(sr.left,sr.top,sr.right,sr.bottom,dr.left,dr.top,dr.right,dr.bottom,GL_COLOR_BUFFER_BIT,a[5]==D3DTEXF_LINEAR?GL_LINEAR:GL_NEAREST);
+#ifdef __EMSCRIPTEN__
+        if(!last_source_width || gl_error_pending_ || frame_trace.enabled){if(gl.GetError())stop("framebuffer blit failed");gl_error_pending_=false;}
+#else
+        if(gl.GetError())stop("framebuffer blit failed");
+#endif
+        if(!alpha_format(dst->format)){gl.BindFramebuffer(GL_FRAMEBUFFER,dst->fbo);gl.ColorMask(0,0,0,1);gl.ClearColor(0,0,0,1);gl.Clear(GL_COLOR_BUFFER_BIT);}dst->gpu_dirty=true;dst->cpu_dirty=false;last_blit_source=sr;last_blit_destination=dr;last_source_width=src->width;last_source_height=src->height;last_destination_width=dst->width;last_destination_height=dst->height;return 0;}
     case 35:{auto dst=image(get(a[1],Kind::surface));auto r=rectangle(a[2],dst);if(!valid(r,dst->width,dst->height))return U32(D3DERR_INVALIDCALL);download(dst);const std::array<std::uint8_t,4> c{std::uint8_t(a[3]>>16),std::uint8_t(a[3]>>8),std::uint8_t(a[3]),std::uint8_t(a[3]>>24)};for(LONG y=r.top;y<r.bottom;++y)for(LONG x=r.left;x<r.right;++x)encode(dst->bytes.data()+(std::size_t(y)*dst->width+x)*bpp(dst->format),dst->format,c);dst->cpu_dirty=true;dst->gpu_dirty=false;return 0;}
     case 36:p.memory.check(a[5],4,Memory::Write);if(a[6])return U32(D3DERR_INVALIDCALL);return out_res(a[5],surface(new_image(a[1],a[2],D3DFORMAT(a[3]),0,a[4])));
     case 37:{if(a[1] || !a[2])return U32(D3DERR_INVALIDCALL);auto target=get(a[2],Kind::surface);const auto i=image(target);const D3DVIEWPORT9 viewport{0,0,i->width,i->height,0,1};if(state.target!=target || std::memcmp(&state.viewport,&viewport,sizeof(viewport)))++config_version;state.target=std::move(target);state.viewport=viewport;return 0;}
@@ -782,7 +820,7 @@ U32 Graphics::device(unsigned slot,Args a){switch(slot){
 void Graphics::bind_sampler(unsigned n,const Res& texture,const std::array<U32,14>* parameters){
     const auto& s=parameters?*parameters:state.sampler[n];for(const auto& level:texture->levels)upload(level);
     const auto object=image(texture)->texture;
-    gl.ActiveTexture(GL_TEXTURE0+n);gl.BindTexture(GL_TEXTURE_2D,object->id);
+    set_active_texture(n);bind_texture_2d(object->id);
     const auto address=[&](U32 mode)->GLint{switch(mode){case D3DTADDRESS_WRAP:return GL_REPEAT;case D3DTADDRESS_MIRROR:return GL_MIRRORED_REPEAT;case D3DTADDRESS_CLAMP:return GL_CLAMP_TO_EDGE;case D3DTADDRESS_BORDER:if(gl.embedded)stop("GLES border addressing requires the border-sampler shader contract");return GL_CLAMP_TO_BORDER;default:stop("sampler address mode");}};
     GLint min=s[D3DSAMP_MINFILTER]==D3DTEXF_POINT?GL_NEAREST:GL_LINEAR;
     if(s[D3DSAMP_MIPFILTER] && texture->levels.size()>1)min=s[D3DSAMP_MINFILTER]==D3DTEXF_POINT?(s[D3DSAMP_MIPFILTER]==D3DTEXF_POINT?GL_NEAREST_MIPMAP_NEAREST:GL_NEAREST_MIPMAP_LINEAR):(s[D3DSAMP_MIPFILTER]==D3DTEXF_POINT?GL_LINEAR_MIPMAP_NEAREST:GL_LINEAR_MIPMAP_LINEAR);
@@ -811,9 +849,9 @@ void Graphics::apply(bool opening_glyph_packet){
         applied?wa2::graphics::texture_mask(applied->textures):0);
     if(mode==wa2::graphics::SubmissionApply::textures){
         wa2::graphics::refresh_texture_bindings(state.textures,applied->textures,
-            [&](unsigned n,const Res& texture){gl.ActiveTexture(GL_TEXTURE0+n);bind_sampler(n,texture);},
-            [&](unsigned n){gl.ActiveTexture(GL_TEXTURE0+n);gl.BindTexture(GL_TEXTURE_2D,0);});
-        gl.ActiveTexture(GL_TEXTURE0);applied->textures=state.textures;baseline_textures=state.textures;
+            [&](unsigned n,const Res& texture){set_active_texture(n);bind_sampler(n,texture);},
+            [&](unsigned n){set_active_texture(n);bind_texture_2d(0);});
+        set_active_texture(0);applied->textures=state.textures;baseline_textures=state.textures;
         texture_differences=0;applied_texture_version=texture_version;++texture_only_applies;++state_cache_hits;return;
     }
     if(mode==wa2::graphics::SubmissionApply::reuse){
@@ -847,9 +885,9 @@ void Graphics::apply_logical_samplers(bool opening_glyph_packet,bool preserved){
     // validates and uploads the logical sampler here, including failure paths.
     frame_surface_commands.rollover_gl_calls_avoided+=wa2::graphics::bind_logical_texture_units(
         state.textures, opening_glyph_packet?texture_batch.slot_limit():0, preserved,
-        [&](unsigned unit){gl.ActiveTexture(GL_TEXTURE0+unit);},
+        [&](unsigned unit){set_active_texture(unit);},
         [&](unsigned unit,const Res& texture){bind_sampler(unit,texture);},
-        [&]{gl.BindTexture(GL_TEXTURE_2D,0);});
+        [&]{bind_texture_2d(0);});
 }
 
 void Graphics::flush(bool preserve_glyph_pipeline) {
@@ -906,9 +944,9 @@ void Graphics::flush(bool preserve_glyph_pipeline) {
         // of this pending packet, with its own retained resource references.
         for(unsigned n=0;n<texture_batch.slot_limit();++n){
             if(n<texture_batch.binding_count())bind_sampler(n,texture_batch.bindings()[n],&applied->sampler0);
-            else{gl.ActiveTexture(GL_TEXTURE0+n);gl.BindTexture(GL_TEXTURE_2D,0);}
+            else{set_active_texture(n);bind_texture_2d(0);}
         }
-        gl.ActiveTexture(GL_TEXTURE0);
+        set_active_texture(0);
     }
     MOJOSHADER_glProgramReady();
     const auto& viewport=applied?applied->viewport:state.viewport;
@@ -1219,12 +1257,12 @@ void Graphics::movie_frame(const wa2::movie::VideoFrame& frame,const wa2::graphi
     if(!movie_shader)movie_shader=assemble_shader(wa2::graphics::movie_pixel_assembly());
     if(!movie_planes[0])gl.GenTextures(3,movie_planes.data());
     for(unsigned n=0;n<3;++n){const auto& plane=frame.planes[n];if(!plane.pixels || plane.width<1 || plane.height<1 || plane.pitch<plane.width || plane.width>max_texture || plane.height>max_texture)stop("invalid decoded movie plane");
-        gl.ActiveTexture(GL_TEXTURE0+n);gl.BindTexture(GL_TEXTURE_2D,movie_planes[n]);gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);gl.PixelStorei(GL_UNPACK_ROW_LENGTH,plane.pitch);
-        if(movie_dimensions[n]!=std::pair{plane.width,plane.height}){gl.TexImage2D(GL_TEXTURE_2D,0,GL_R8,plane.width,plane.height,0,GL_RED,GL_UNSIGNED_BYTE,plane.pixels);movie_dimensions[n]={plane.width,plane.height};}
-        else gl.TexSubImage2D(GL_TEXTURE_2D,0,0,0,plane.width,plane.height,GL_RED,GL_UNSIGNED_BYTE,plane.pixels);
-        gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        set_active_texture(n);bind_texture_2d(movie_planes[n]);gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);gl.PixelStorei(GL_UNPACK_ROW_LENGTH,plane.pitch);
+        if(movie_dimensions[n]!=std::pair{plane.width,plane.height}){gl.TexImage2D(GL_TEXTURE_2D,0,GL_R8,plane.width,plane.height,0,GL_RED,GL_UNSIGNED_BYTE,plane.pixels);movie_dimensions[n]={plane.width,plane.height};gl_error_pending_=true;
+            gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        }else gl.TexSubImage2D(GL_TEXTURE_2D,0,0,0,plane.width,plane.height,GL_RED,GL_UNSIGNED_BYTE,plane.pixels);
     }
-    gl.PixelStorei(GL_UNPACK_ROW_LENGTH,0);gl.ActiveTexture(GL_TEXTURE0);
+    gl.PixelStorei(GL_UNPACK_ROW_LENGTH,0);set_active_texture(0);
     const auto key=std::pair{default_vertex,movie_shader};auto program=programs.find(key);if(program==programs.end()){
         const auto shader=MOJOSHADER_glLinkProgram(default_vertex,movie_shader);if(!shader)stop(std::string("movie shader link: ")+MOJOSHADER_glGetError());
         const auto native=wa2_mojo_program_handle(shader);program=programs.emplace(key,Program{shader,gl.GetUniformLocation(native,"wa2_alpha_mode"),gl.GetUniformLocation(native,"wa2_alpha_reference")}).first;
@@ -1239,7 +1277,7 @@ void Graphics::movie_frame(const wa2::movie::VideoFrame& frame,const wa2::graphi
     const auto vertex=[&](double x,double y,float u,float v){DecodedVertex out;out.pos={float(x*2/w-1),float(1-y*2/h),0,1};out.uv[0]={u,v,0,1};return out;};
     const std::array<DecodedVertex,6> vertices{vertex(x0,y0,u0,v0),vertex(x1,y0,u1,v0),vertex(x1,y1,u1,v1),vertex(x0,y0,u0,v0),vertex(x1,y1,u1,v1),vertex(x0,y1,u0,v1)};
     gl.BindFramebuffer(GL_FRAMEBUFFER,0);gl.Viewport(0,0,w,h);gl.Disable(GL_SCISSOR_TEST);gl.Disable(GL_DEPTH_TEST);gl.Disable(GL_BLEND);gl.Disable(GL_CULL_FACE);gl.ColorMask(1,1,1,1);gl.ClearColor(0,0,0,1);gl.Clear(GL_COLOR_BUFFER_BIT);
-    submit(GL_TRIANGLES,vertices,{});applied.reset();const auto error=gl.GetError();if(error)stop("GL movie frame error "+std::to_string(error));
+    submit(GL_TRIANGLES,vertices,{});applied.reset();check_gl_error("GL movie frame error ",movie_frames<2);
     ++movie_frames;last_drawable_size={w,h};last_movie_client=viewport.size;last_movie_size={frame.width,frame.height};
     last_movie_source=view.source;last_movie_requested=view.destination;last_movie_destination=destination;
     SDL_GL_SwapWindow(window);finish_presentation(FrameTrace::now());
@@ -1253,12 +1291,12 @@ void Graphics::draw_subtitles(int w,int h,const std::array<int,4>& destination){
     const auto projection=wa2::graphics::subtitle_projection(w,h,destination);
     if(!projection)return;
     if(subtitle_font_revision!=subtitles->font_revision()){
-        if(subtitle_texture)gl.DeleteTextures(1,&subtitle_texture);subtitle_texture=0;subtitle_cue=nullptr;subtitle_font_revision=subtitles->font_revision();
+        if(subtitle_texture){forget_texture_2d(subtitle_texture);gl.DeleteTextures(1,&subtitle_texture);}subtitle_texture=0;subtitle_cue=nullptr;subtitle_font_revision=subtitles->font_revision();
     }
     if(!subtitle_texture){
         auto pixels=subtitles->font_image();
         if(pixels.width>U32(max_texture) || pixels.height>U32(max_texture))stop("subtitle atlas exceeds texture dimensions");
-        gl.GenTextures(1,&subtitle_texture);gl.ActiveTexture(GL_TEXTURE0);gl.BindTexture(GL_TEXTURE_2D,subtitle_texture);
+        gl.GenTextures(1,&subtitle_texture);set_active_texture(0);bind_texture_2d(subtitle_texture);gl_error_pending_=true;
         gl.PixelStorei(GL_UNPACK_ALIGNMENT,1);gl.PixelStorei(GL_UNPACK_ROW_LENGTH,0);
         gl.TexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,pixels.width,pixels.height,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.rgba.data());
         gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);gl.TexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
@@ -1290,7 +1328,7 @@ void Graphics::draw_subtitles(int w,int h,const std::array<int,4>& destination){
     gl.Enable(GL_SCISSOR_TEST);gl.Scissor(left,h-bottom,right-left,bottom-top);
     gl.Enable(GL_BLEND);gl.BlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
     gl.BlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
-    gl.ActiveTexture(GL_TEXTURE0);gl.BindTexture(GL_TEXTURE_2D,subtitle_texture);
+    set_active_texture(0);bind_texture_2d(subtitle_texture);
     MOJOSHADER_glBindProgram(program->second.shader);if(program->second.alpha_mode>=0)gl.Uniform1i(program->second.alpha_mode,0);
     submit(GL_TRIANGLES,subtitle_vertices,{});++subtitle_draws;
     // Presentation already invalidates the game-state cache. The next game
@@ -1325,7 +1363,7 @@ U32 Graphics::present(Args a,bool force){
     if(!pacing.submit){
         // Source draws have already been flushed and validated. Never lose an
         // offscreen update, suppress a GL failure, or retain a growing queue.
-        ++frame_error_checks;const auto error=gl.GetError();if(error)stop("GL frame error "+std::to_string(error));
+        check_gl_error("GL frame error ",presents<4);
         ++coalesced_presents;return 0;
     }
     gl.Disable(GL_SCISSOR_TEST);gl.ColorMask(1,1,1,1);gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER,0);gl.ClearColor(0,0,0,1);gl.Clear(GL_COLOR_BUFFER_BIT);
@@ -1333,7 +1371,7 @@ U32 Graphics::present(Args a,bool force){
     // Source D3D top rows reside at low texture Y. Flip only presentation.
     gl.BlitFramebuffer(sr.left,sr.top,sr.right,sr.bottom,left,h-top,right,h-bottom,GL_COLOR_BUFFER_BIT,GL_LINEAR);
     draw_subtitles(w,h,last_present_destination);
-    const auto before_error=FrameTrace::now();++frame_error_checks;const auto error=gl.GetError();if(error)stop("GL frame error "+std::to_string(error));
+    const auto before_error=FrameTrace::now();check_gl_error("GL frame error ",presents<4);
     const auto after_error=FrameTrace::now();SDL_GL_SwapWindow(window);const auto after_swap=FrameTrace::now();++presents;
     if(wa2::aot::save_page_timing.slots)wa2::aot::save_page_timing.presented(after_swap);
     finish_presentation(after_swap);

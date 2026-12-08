@@ -505,3 +505,34 @@ test('a slow range making progress does not restart on its original request dead
     assert.deepEqual(await store.read(path,0,8), bytes.subarray(0,8));
     assert.equal(store.prefetchStats().fetchAttempts,1);
 });
+
+test('interleaved dual movie readers retain streaming read-ahead and readBuffered returns resident bytes without extra IO', async () => {
+    const size = 16 * 1024 * KiB;
+    const file = { path: 'mv025.pak', url: 'https://example.test/movie-dual', size, etag };
+    const ranges = [];
+    const store = new RemotePakStore({ version: 1, files: [file] }, {
+        movieReadAhead: true,
+        maxRangeBytes: 8 * 1024 * KiB,
+        fetch: async (_, options) => {
+            const [start, end] = rangeRequest(options);
+            ranges.push([start, end]);
+            const out = new Uint8Array(end - start);
+            for (let i = 0; i < out.length; ++i) out[i] = (start + i) & 255;
+            return new Response(out, {
+                status: 206,
+                headers: { ETag: etag, 'Content-Range': `bytes ${start}-${end - 1}/${size}` },
+            });
+        },
+    });
+    // Interleave video (starting at 0) and audio (starting at 64 KiB) cursors.
+    for (let step = 0; step < 8; ++step) {
+        await store.read(file.path, step * 32 * KiB, 32 * KiB);
+        await store.read(file.path, 64 * KiB + step * 32 * KiB, 32 * KiB);
+    }
+    const maxSpan = Math.max(...ranges.map(([a, b]) => b - a));
+    assert.ok(maxSpan >= 256 * KiB, `dual movie cursors should stay sequential and grow read-ahead (maxSpan=${maxSpan})`);
+    const beforeRequests = store.stats().networkRequests;
+    const buffered = await store.readBuffered(file.path, 0, 32 * KiB, 128 * KiB);
+    assert.equal(buffered.length, 128 * KiB);
+    assert.equal(store.stats().networkRequests, beforeRequests);
+});

@@ -108,6 +108,7 @@ export class RemotePakStore {
   #failedAttempts = 0;
   #active = 0;
   #waiters = [];
+  #movieSerial = 0;
   #fetch;
   #persistent;
   #startup;
@@ -126,7 +127,7 @@ export class RemotePakStore {
       const audioEnabled = options.audioReadAhead || (options.bgmReadAhead && musicBank);
       const audio = audioEnabled ? createAudioReadAhead(file.path, file.size, !!options.audioReadAhead) : undefined;
       const kcap = !audio && options.archiveReadAhead ? createResourceReadAhead(file.path, file.size) : undefined;
-      this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]), movie, kcap, audio, musicBank });
+      this.#files.set(file.path, { ...file, key: JSON.stringify([file.url, file.etag, file.size]), movie, movieCursors: movie ? [] : undefined, kcap, audio, musicBank });
       // The VM may go straight to a saved scene, probing individual directory
       // rows instead of reading the full table. Give the parser the verified
       // contiguous prefix up front. Its observe() ignores bytes past the table.
@@ -205,6 +206,47 @@ export class RemotePakStore {
       --this.#foreground;
       this.#runMediaQueue();
     }
+  }
+
+  // Return the requested bytes plus any immediately following contiguous bytes
+  // already verified in RAM (startup bundles or LRU cache), with zero extra IO.
+  async readBuffered(path, offset, length, maxBuffer = length) {
+    const exact = await this.read(path, offset, length);
+    if (!length || maxBuffer <= length) return exact;
+    const file = this.#files.get(path);
+    if (!file) return exact;
+    const limit = Math.min(file.size, offset + maxBuffer);
+    let cursor = offset + length;
+    if (cursor >= limit) return exact;
+    const extra = [];
+    while (cursor < limit) {
+      let chunk;
+      const bundled = this.#startup?.lookup(file, cursor, limit);
+      if (bundled?.start === cursor && bundled.bytes.length) {
+        chunk = bundled.bytes.subarray(0, Math.min(limit - cursor, bundled.bytes.length));
+      } else {
+        let best;
+        for (const interval of this.#cached.keys()) {
+          if (interval.key !== file.key || interval.start > cursor || interval.end <= cursor) continue;
+          if (!best || interval.end > best.end) best = interval;
+        }
+        if (best) {
+          chunk = best.bytes.subarray(cursor - best.start, Math.min(limit, best.end) - best.start);
+        }
+      }
+      if (!chunk?.length) break;
+      extra.push(chunk);
+      cursor += chunk.length;
+    }
+    if (!extra.length) return exact;
+    const combined = new Uint8Array(cursor - offset);
+    combined.set(exact, 0);
+    let pos = exact.length;
+    for (const part of extra) {
+      combined.set(part, pos);
+      pos += part.length;
+    }
+    return combined;
   }
 
   #readAheadLimit(file) {
@@ -357,21 +399,40 @@ export class RemotePakStore {
     if (!hint && this.#entryLimit) {
       readAhead = file.kcap?.window(offset, length, cap) || file.audio?.directoryWindow(offset, length, cap) || 0;
     }
+    let movieCursor;
     if (!hint && file.movie && length) {
-      // musl's 1024-byte refill can overlap the following FFmpeg read by
-      // 1023 bytes. Count newly consumed bytes across this overlap.
-      const previousEnd = file.nextMovieOffset;
-      const sequential = offset <= previousEnd && previousEnd - offset <= 1023 && end > previousEnd;
-      file.movieRunBytes = sequential ? file.movieRunBytes + end - previousEnd : length;
-      if (!sequential) file.moviePrefetchOffset = undefined;
+      // Movie playback runs independent video and audio readers on the same
+      // mv*.pak file. Track up to two cursors so interleaved reads do not reset
+      // each stream's sequential run or proactive next-window prefetch.
+      const cursors = file.movieCursors;
+      let sequential = false;
+      for (const candidate of cursors) {
+        if (offset <= candidate.next && candidate.next - offset <= 1023 && end > candidate.next) {
+          movieCursor = candidate;
+          sequential = true;
+          break;
+        }
+      }
+      if (movieCursor) {
+        movieCursor.runBytes += end - movieCursor.next;
+        movieCursor.next = end;
+        movieCursor.lastUsed = ++this.#movieSerial;
+      } else {
+        movieCursor = { next: end, runBytes: length, prefetchOffset: undefined, lastUsed: ++this.#movieSerial };
+        if (cursors.length >= 2) {
+          const evict = cursors[0].lastUsed <= cursors[1].lastUsed ? 0 : 1;
+          cursors[evict] = movieCursor;
+        } else {
+          cursors.push(movieCursor);
+        }
+      }
       const streamBlock = Math.min(4 * MiB, cap, Math.floor(this.#byteLimit / 2));
       // Even the short opening movie should deliver its first packets before
       // waiting for the whole clip on a slow connection.
-      if (sequential && file.movieRunBytes >= 16 * 1024 && this.#entryLimit) {
-        readAhead = Math.min(file.movieRunBytes < 128 * 1024 ? 256 * 1024 : streamBlock, cap);
-        if (file.movieRunBytes >= 128 * 1024 && this.#entryLimit >= 2) nextMovieWindow = streamBlock;
+      if (sequential && movieCursor.runBytes >= 16 * 1024 && this.#entryLimit) {
+        readAhead = Math.min(movieCursor.runBytes < 128 * 1024 ? 256 * 1024 : streamBlock, cap);
+        if (movieCursor.runBytes >= 128 * 1024 && this.#entryLimit >= 2) nextMovieWindow = streamBlock;
       }
-      file.nextMovieOffset = end;
     }
     let cursor = offset;
     let exact = false;
@@ -451,9 +512,9 @@ export class RemotePakStore {
       }
       output.set(bytes.subarray(cursor - covering.start, stop - covering.start), cursor - offset);
       cursor = stop;
-      if (!exact && nextMovieWindow && cursor === end && covering.end < file.size &&
-          covering.end - end <= nextMovieWindow / 2 && file.moviePrefetchOffset !== covering.end) {
-        file.moviePrefetchOffset = covering.end;
+      if (!exact && nextMovieWindow && movieCursor && cursor === end && covering.end < file.size &&
+          covering.end - end <= nextMovieWindow / 2 && movieCursor.prefetchOffset !== covering.end) {
+        movieCursor.prefetchOffset = covering.end;
         this.#prefetchMedia(file, covering.end, Math.min(file.size, covering.end + nextMovieWindow));
       }
     }
@@ -518,82 +579,98 @@ export class RemotePakStore {
     return interval;
   }
 
+  #waitForNetworkSlot(interval, signal) {
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        const index = this.#waiters.indexOf(waiter);
+        if (index >= 0) this.#waiters.splice(index, 1);
+        reject(signal.reason);
+      };
+      const waiter = { interval, wake() { signal?.removeEventListener('abort', cancel); resolve(); } };
+      signal?.throwIfAborted();
+      signal?.addEventListener('abort', cancel, { once: true });
+      this.#waiters.push(waiter);
+    });
+  }
+
+  #releaseNetworkSlot() {
+    const priority = this.#waiters.findIndex(({ interval: waiting }) => !waiting.hint || waiting.claimed);
+    const [next] = this.#waiters.splice(Math.max(0, priority), 1);
+    if (next) next.wake();
+    else this.#active--;
+  }
+
   async #load(file, start, end, interval, finishLookup) {
     const signal = interval.controller?.signal;
-    if (this.#active >= this.#concurrency) {
-      await new Promise((resolve, reject) => {
-        const cancel = () => {
-          this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
-          reject(signal.reason);
-        };
-        const waiter = { interval, wake() { signal?.removeEventListener('abort', cancel); resolve(); } };
-        signal?.throwIfAborted();
-        signal?.addEventListener('abort', cancel, { once: true });
-        this.#waiters.push(waiter);
-      });
-    } else {
-      this.#active++;
+    signal?.throwIfAborted();
+    const hits = [];
+    for (const range of this.#cached.keys()) {
+      if (range.key !== file.key || range.start >= end || range.end <= start) continue;
+      const from = Math.max(start, range.start);
+      hits.push({ start: from, bytes: range.bytes.subarray(from - range.start, Math.min(end, range.end) - range.start) });
     }
-    try {
-      signal?.throwIfAborted();
-      const hits = [];
-      for (const range of this.#cached.keys()) {
-        if (range.key !== file.key || range.start >= end || range.end <= start) continue;
-        const from = Math.max(start, range.start);
-        hits.push({ start: from, bytes: range.bytes.subarray(from - range.start, Math.min(end, range.end) - range.start) });
-      }
-      if (this.#persistent) {
-        try {
-          if (this.#persistent.findAll) {
-            hits.push(...await this.#persistent.findAll(file.key, start, end, signal, interval.requiredEnd));
-          } else {
-            for (let at = start; at < end;) {
-              const hit = await this.#persistent.find(file.key, at, end, signal);
-              if (!validHit(hit, at, end)) break;
-              hits.push(hit);
-              at = hit.start + hit.bytes.length;
-            }
+    if (this.#persistent) {
+      try {
+        if (this.#persistent.findAll) {
+          hits.push(...await this.#persistent.findAll(file.key, start, end, signal, interval.requiredEnd));
+        } else {
+          for (let at = start; at < end;) {
+            const hit = await this.#persistent.find(file.key, at, end, signal);
+            if (!validHit(hit, at, end)) break;
+            hits.push(hit);
+            at = hit.start + hit.bytes.length;
           }
-        } catch { /* OPFS is an optional cache. */ }
-      }
-      signal?.throwIfAborted();
-      if (!hits.length && !this.#persistent) {
-        interval.bytesLeft = end - start;
-        return await this.#download(file, start, end, interval);
-      }
-      const checked = hits.filter(hit => validHit(hit, start, end)).sort((a, b) => a.start - b.start);
-      if (finishLookup) {
-        interval.cacheHits = checked.map(hit => ({ ...hit, end: hit.start + hit.bytes.length }));
-        interval.cacheLookup = undefined;
-        finishLookup();
-      }
-      const result = new Uint8Array(end - start);
-      const gaps = [];
-      let cursor = start;
-      for (const hit of checked) {
-        if (hit.start > cursor) gaps.push([cursor, hit.start]);
-        result.set(hit.bytes, hit.start - start);
-        cursor = Math.max(cursor, hit.start + hit.bytes.length);
-      }
-      if (cursor < end) gaps.push([cursor, end]);
-      // A verified prefix that satisfies this read can be returned without
-      // downloading any widened tail. The next demand can plan it afresh.
-      if (gaps.length && gaps[0][0] >= interval.requiredEnd) return result.slice(0, gaps[0][0] - start);
-      // Old versions persisted 4 KiB holes. Keep up to seven substantial
-      // cached islands, then bridge the tiny ones. This caps sparse requests
-      // while preserving multi-MiB hits even when only a few bytes are missing.
-      if (gaps.length > 2) {
-        const islands = gaps.slice(1).map(([from], i) => ({ i: i + 1, bytes: from - gaps[i][1] }));
-        const keep = new Set(islands.filter(({ bytes }) => bytes >= 64 * 1024)
-          .sort((a, b) => b.bytes - a.bytes).slice(0, 7).map(({ i }) => i));
-        const merged = [gaps[0]];
-        for (let i = 1; i < gaps.length; i++) {
-          if (keep.has(i)) merged.push(gaps[i]);
-          else merged.at(-1)[1] = gaps[i][1];
         }
-        gaps.splice(0, gaps.length, ...merged);
+      } catch { /* OPFS is an optional cache. */ }
+    }
+    signal?.throwIfAborted();
+    if (!hits.length && !this.#persistent) {
+      interval.bytesLeft = end - start;
+      if (this.#active >= this.#concurrency) await this.#waitForNetworkSlot(interval, signal);
+      else this.#active++;
+      try {
+        return await this.#download(file, start, end, interval);
+      } finally {
+        this.#releaseNetworkSlot();
       }
-      interval.bytesLeft = gaps.reduce((total, [from, to]) => total + to - from, 0);
+    }
+    const checked = hits.filter(hit => validHit(hit, start, end)).sort((a, b) => a.start - b.start);
+    if (finishLookup) {
+      interval.cacheHits = checked.map(hit => ({ ...hit, end: hit.start + hit.bytes.length }));
+      interval.cacheLookup = undefined;
+      finishLookup();
+    }
+    const result = new Uint8Array(end - start);
+    const gaps = [];
+    let cursor = start;
+    for (const hit of checked) {
+      if (hit.start > cursor) gaps.push([cursor, hit.start]);
+      result.set(hit.bytes, hit.start - start);
+      cursor = Math.max(cursor, hit.start + hit.bytes.length);
+    }
+    if (cursor < end) gaps.push([cursor, end]);
+    // A verified prefix that satisfies this read can be returned without
+    // downloading any widened tail. The next demand can plan it afresh.
+    if (gaps.length && gaps[0][0] >= interval.requiredEnd) return result.slice(0, gaps[0][0] - start);
+    if (!gaps.length) return result;
+    // Old versions persisted 4 KiB holes. Keep up to seven substantial
+    // cached islands, then bridge the tiny ones. This caps sparse requests
+    // while preserving multi-MiB hits even when only a few bytes are missing.
+    if (gaps.length > 2) {
+      const islands = gaps.slice(1).map(([from], i) => ({ i: i + 1, bytes: from - gaps[i][1] }));
+      const keep = new Set(islands.filter(({ bytes }) => bytes >= 64 * 1024)
+        .sort((a, b) => b.bytes - a.bytes).slice(0, 7).map(({ i }) => i));
+      const merged = [gaps[0]];
+      for (let i = 1; i < gaps.length; i++) {
+        if (keep.has(i)) merged.push(gaps[i]);
+        else merged.at(-1)[1] = gaps[i][1];
+      }
+      gaps.splice(0, gaps.length, ...merged);
+    }
+    interval.bytesLeft = gaps.reduce((total, [from, to]) => total + to - from, 0);
+    if (this.#active >= this.#concurrency) await this.#waitForNetworkSlot(interval, signal);
+    else this.#active++;
+    try {
       for (const [from, to] of gaps) {
         const bytes = await this.#download(file, from, to, interval);
         result.set(bytes, from - start);
@@ -603,10 +680,7 @@ export class RemotePakStore {
       signal?.throwIfAborted();
       return result;
     } finally {
-      const priority = this.#waiters.findIndex(({ interval: waiting }) => !waiting.hint || waiting.claimed);
-      const [next] = this.#waiters.splice(Math.max(0, priority), 1);
-      if (next) next.wake();
-      else this.#active--;
+      this.#releaseNetworkSlot();
     }
   }
 

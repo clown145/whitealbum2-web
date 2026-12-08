@@ -99,3 +99,36 @@ test('fresh deploy publishes declared files and drops stale startup bundles', as
     await assert.rejects(stat(join(output, 'startup')), { code: 'ENOENT' });
     assert.ok(!(await readFile(join(output, '.assetsignore'), 'utf8')).includes('startup/'));
 });
+
+test('deploy stages pre-compressed gzip startup bundles and exposes them in .assetsignore', async t => {
+    const temp = await mkdtemp(join(tmpdir(), 'wa2-deploy-gz-test-'));
+    t.after(() => rm(temp, { recursive: true, force: true }));
+    const wasmDir = join(temp, 'wasm');
+    await mkdir(wasmDir);
+    await writeFile(join(wasmDir, 'wa2-game.wasm'), Buffer.from('0061736d01000000', 'hex'));
+    await writeFile(join(wasmDir, 'wa2-game.mjs'), 'export default () => {};\n');
+    const resources = join(temp, 'resources');
+    await mkdir(resources);
+    const body = Buffer.alloc(64 * 1024, 0x41);
+    const digest = sha256(body);
+    const file = { path: 'font.pak', size: body.length, etag: '"font-gz"', localSha256: digest };
+    await writeFile(join(resources, file.path), body);
+    const startupProfile = join(temp, 'profile.json');
+    const revisions = { manifestRevision: 'c'.repeat(40), assetRevision: 'd'.repeat(40) };
+    await writeFile(startupProfile, JSON.stringify({
+        version: 1, ...revisions, files: [{ ...file, ranges: [[0, body.length, digest]] }],
+    }));
+    const preview = join(temp, 'preview');
+    const { execFileSync } = await import('node:child_process');
+    execFileSync('python3', ['scripts/build_web_startup.py', '--resources', resources, '--profile', startupProfile, '--output', preview]);
+    const indexHash = sha256(await readFile(join(preview, 'index.json')));
+    const siteConfig = join(temp, 'site-config.mjs');
+    await writeFile(siteConfig, `export const siteConfig = ${JSON.stringify({
+        cloudSave: false, startup: { ...revisions, indexHash },
+    })};\n`);
+    const output = join(temp, 'deploy');
+    await stageWebSite('deploy', { output, wasmDir, siteConfig, startupResources: resources, startupProfile });
+    const rules = await readFile(join(output, '.assetsignore'), 'utf8');
+    assert.ok(rules.includes(`!startup/${digest}.bin.gz\n`));
+    assert.deepEqual(await readdir(join(output, 'startup')), [`${digest}.bin.gz`, 'index.json']);
+});

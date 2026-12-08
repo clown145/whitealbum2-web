@@ -1,5 +1,6 @@
 """Build immutable browser startup bundles from a verified local resource copy."""
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -83,7 +84,14 @@ def build(resource_dir, output, profile_file):
                         if span_hash.hexdigest() != checksum:
                             raise ValueError('Bytes differ from startup profile: ' + files[file_index]['path'])
                     spans.append([file_index, start, length])
-            bundles.append({'sha256': body_hash.hexdigest(), 'size': sizes[n], 'spans': spans})
+            entry = {'sha256': body_hash.hexdigest(), 'size': sizes[n], 'spans': spans}
+            raw_bytes = stage.read_bytes()
+            compressed = gzip.compress(raw_bytes, compresslevel=9, mtime=0)
+            if len(compressed) + 1024 <= len(raw_bytes):
+                (tmp / f'{n}.gz').write_bytes(compressed)
+                entry['encoding'] = 'gzip'
+                entry['wireSize'] = len(compressed)
+            bundles.append(entry)
         index = {k: profile[k] for k in ('version', 'manifestRevision', 'assetRevision')}
         index.update(files=files, bundles=bundles)
         encoded = (json.dumps(index, ensure_ascii=False, separators=(',', ':'))+'\n').encode('utf-8')
@@ -91,7 +99,10 @@ def build(resource_dir, output, profile_file):
         # Validate every range before touching the public index. A failed or
         # concurrent run never exposes an index pointing at partial objects.
         for n, chunk in enumerate(bundles):
-            os.replace(tmp / str(n), output / (chunk['sha256']+'.bin'))
+            if chunk.get('encoding') == 'gzip':
+                os.replace(tmp / f'{n}.gz', output / (chunk['sha256'] + '.bin.gz'))
+            else:
+                os.replace(tmp / str(n), output / (chunk['sha256'] + '.bin'))
         os.replace(tmp / 'index.json', output / 'index.json')
     return len(bundles), total, hashlib.sha256(encoded).hexdigest()
 

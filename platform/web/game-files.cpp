@@ -10,10 +10,13 @@
 #include <cerrno>
 #include <cmath>
 #include <climits>
+#include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,6 +24,79 @@
 
 namespace wa2::web {
 namespace {
+
+// Read-only in-WASM slab cache for immutable mounted PAK ranges. Populated
+// opportunistically from bytes already resident in JS memory so sequential
+// movie, audio and Win32 reads avoid repeated pthread -> main-thread futex IPC.
+class ReadCache {
+public:
+    static constexpr size_t max_slot_bytes = 256 * 1024;
+    static constexpr size_t max_slots = 16;
+
+    size_t read(int index, off_t offset, uint8_t* output, size_t requested) {
+        std::lock_guard lock(mutex_);
+        for (auto& slot : slots_) {
+            if (slot.index != index || offset < slot.start) continue;
+            const auto rel = static_cast<uint64_t>(offset - slot.start);
+            if (rel >= slot.bytes.size()) continue;
+            const auto available = static_cast<size_t>(slot.bytes.size() - rel);
+            const auto copy = std::min(requested, available);
+            std::memcpy(output, slot.bytes.data() + rel, copy);
+            slot.used = ++serial_;
+            return copy;
+        }
+        return 0;
+    }
+
+    void store(int index, off_t start, std::vector<uint8_t>&& data) {
+        if (data.empty() || data.size() > max_slot_bytes) return;
+        std::lock_guard lock(mutex_);
+        const auto end = start + static_cast<off_t>(data.size());
+        Slot* target = nullptr;
+        for (auto& slot : slots_) {
+            if (slot.index == index && slot.start <= start &&
+                slot.start + static_cast<off_t>(slot.bytes.size()) >= end) {
+                slot.used = ++serial_;
+                return;
+            }
+            if (slot.index == index && start <= slot.start &&
+                end >= slot.start + static_cast<off_t>(slot.bytes.size())) {
+                target = &slot;
+                break;
+            }
+        }
+        if (!target) {
+            if (slots_.size() < max_slots) {
+                slots_.emplace_back();
+                target = &slots_.back();
+            } else {
+                target = &*std::min_element(slots_.begin(), slots_.end(),
+                    [](const Slot& a, const Slot& b) { return a.used < b.used; });
+            }
+        }
+        target->index = index;
+        target->start = start;
+        target->used = ++serial_;
+        target->bytes = std::move(data);
+    }
+
+private:
+    struct Slot {
+        int index = -1;
+        off_t start = 0;
+        uint64_t used = 0;
+        std::vector<uint8_t> bytes;
+    };
+
+    std::mutex mutex_;
+    std::vector<Slot> slots_;
+    uint64_t serial_ = 0;
+};
+
+ReadCache& read_cache() {
+    static ReadCache cache;
+    return cache;
+}
 
 class RangeFile final : public wasmfs::DataFile {
 public:
@@ -43,12 +119,72 @@ private:
         const auto available = std::min<off_t>(size_ - offset, std::min<size_t>(requested, SSIZE_MAX));
         size_t done = 0;
         while (done < available) {
-            const size_t length = std::min<size_t>(max_transfer, available - done);
-            if (!fetch_range(output + done, offset + done, length))
+            const off_t cur_offset = offset + static_cast<off_t>(done);
+            const size_t remaining = static_cast<size_t>(available - done);
+            if (const size_t hit = read_cache().read(index_, cur_offset, output + done, remaining)) {
+                done += hit;
+                continue;
+            }
+            const size_t length = std::min<size_t>(max_transfer, remaining);
+            const off_t file_left = size_ - cur_offset;
+            if (length < ReadCache::max_slot_bytes) {
+                const size_t max_buffer = static_cast<size_t>(
+                    std::min<off_t>(file_left, static_cast<off_t>(ReadCache::max_slot_bytes)));
+                std::vector<uint8_t> slab(max_buffer);
+                size_t received = 0;
+                if (!fetch_range_buffered(slab.data(), cur_offset, length, max_buffer, received))
+                    return done ? static_cast<ssize_t>(done) : -EIO;
+                std::memcpy(output + done, slab.data(), length);
+                slab.resize(received);
+                read_cache().store(index_, cur_offset, std::move(slab));
+                done += length;
+                continue;
+            }
+            if (!fetch_range(output + done, cur_offset, length))
                 return done ? static_cast<ssize_t>(done) : -EIO;
             done += length;
         }
         return static_cast<ssize_t>(done);
+    }
+
+    bool fetch_range_buffered(uint8_t* output, off_t offset, size_t length, size_t max_buffer, size_t& received) const {
+        std::atomic<int> state{0};
+        uint32_t actual = 0;
+        MAIN_THREAD_EM_ASM({
+            const index = $0;
+            const offset = $1;
+            const length = $2;
+            const maxBuffer = $3;
+            const dest = $4 >>> 0;
+            const state = $5 >>> 0;
+            const actualOut = $6 >>> 0;
+            (async () => {
+                let status = -1;
+                try {
+                    const reader = Module['wa2ReadBuffered'];
+                    const bytes = typeof reader === 'function'
+                        ? await reader(index, offset, length, maxBuffer)
+                        : await Module['wa2ReadRange'](index, offset, length);
+                    if (!(bytes instanceof Uint8Array) || bytes.length < length || bytes.length > maxBuffer)
+                        throw new Error('Invalid buffered range returned to WasmFS');
+                    new Uint8Array(wasmMemory.buffer).set(bytes, dest);
+                    new Uint32Array(wasmMemory.buffer)[actualOut >>> 2] = bytes.length;
+                    status = 1;
+                } catch (error) {
+                    console.error('WA2 resource read failed', error);
+                } finally {
+                    const words = new Int32Array(wasmMemory.buffer);
+                    Atomics.store(words, state >>> 2, status);
+                    Atomics.notify(words, state >>> 2);
+                }
+            })();
+        }, index_, static_cast<double>(offset), length, max_buffer, output, &state, &actual);
+        int complete;
+        while (!(complete = state.load(std::memory_order_acquire))) {
+            emscripten_futex_wait(&state, 0, INFINITY);
+        }
+        received = actual;
+        return complete > 0;
     }
 
     bool fetch_range(uint8_t* output, off_t offset, size_t length) const {
@@ -74,8 +210,8 @@ private:
                     console.error('WA2 resource read failed', error);
                 } finally {
                     const words = new Int32Array(wasmMemory.buffer);
-                    Atomics.store(words, state / 4, status);
-                    Atomics.notify(words, state / 4);
+                    Atomics.store(words, state >>> 2, status);
+                    Atomics.notify(words, state >>> 2);
                 }
             })();
         }, index_, static_cast<double>(offset), length, output, &state);
@@ -203,17 +339,64 @@ bool complete_save_file(std::ifstream& stream, std::string_view path, std::size_
 void mount_game_files() {
     if (emscripten_is_main_browser_thread())
         throw std::runtime_error("Game filesystem initialization requires an application pthread");
-    const int count = MAIN_THREAD_EM_ASM_INT({ return Module['wa2Files'].length; });
+    // Transfer the entire resource manifest in a single serialized buffer.
+    const int byte_len = MAIN_THREAD_EM_ASM_INT({
+        try {
+            const files = Module['wa2Files'];
+            if (!Array.isArray(files)) throw new Error('Missing wa2Files manifest');
+            const lines = [];
+            for (let i = 0; i < files.length; ++i) {
+                const entry = files[i];
+                const path = entry?.path;
+                const size = entry?.size;
+                if (typeof path !== 'string' || !path.length || path.includes('\0') || path.includes('\n') || path.includes('\t'))
+                    throw new Error('Invalid resource path in manifest');
+                const pathBytes = lengthBytesUTF8(path);
+                if (pathBytes <= 0 || pathBytes >= 4096)
+                    throw new Error('Invalid resource path length');
+                if (!(typeof size === 'number' && size >= 0 && size <= 9007199254740991 && size === Math.floor(size)))
+                    throw new Error('Invalid resource size in manifest');
+                lines.push(String(size) + '\t' + path);
+            }
+            const encoded = new TextEncoder().encode(lines.join('\n'));
+            Module['_wa2ManifestBytes'] = encoded;
+            return encoded.length;
+        } catch (error) {
+            console.error('WA2 manifest transfer failed', error);
+            delete Module['_wa2ManifestBytes'];
+            return -1;
+        }
+    });
+    if (byte_len < 0)
+        throw std::runtime_error("Invalid resource manifest");
+    std::string payload(static_cast<size_t>(byte_len), '\0');
+    if (byte_len > 0) {
+        MAIN_THREAD_EM_ASM({
+            const bytes = Module['_wa2ManifestBytes'];
+            delete Module['_wa2ManifestBytes'];
+            if (bytes) new Uint8Array(wasmMemory.buffer, $0 >>> 0, $1).set(bytes);
+        }, payload.data(), byte_len);
+    } else {
+        MAIN_THREAD_EM_ASM({ delete Module['_wa2ManifestBytes']; });
+    }
     ManifestEntry tree;
-    for (int i = 0; i < count; ++i) {
-        const auto length = MAIN_THREAD_EM_ASM_INT({ return lengthBytesUTF8(Module['wa2Files'][$0].path); }, i);
-        if (length <= 0 || length >= 4096) throw std::runtime_error("Invalid resource path length");
-        std::string path(length, '\0');
-        MAIN_THREAD_EM_ASM({ stringToUTF8(Module['wa2Files'][$0].path, $1, $2); }, i, path.data(), length + 1);
-        const auto size = MAIN_THREAD_EM_ASM_DOUBLE({ return Module['wa2Files'][$0].size; }, i);
-        if (!(size >= 0 && size <= 9007199254740991.0 && size == std::floor(size)))
-            throw std::runtime_error("Invalid resource size in manifest");
-        add_entry(tree, path, i, static_cast<off_t>(size));
+    int index = 0;
+    size_t pos = 0;
+    const std::string_view payload_view(payload);
+    while (pos < payload_view.size()) {
+        const size_t eol = payload_view.find('\n', pos);
+        const std::string_view line = payload_view.substr(pos, eol == payload_view.npos ? payload_view.size() - pos : eol - pos);
+        const size_t tab = line.find('\t');
+        if (tab == line.npos || tab == 0 || tab + 1 >= line.size())
+            throw std::runtime_error("Malformed resource manifest entry");
+        off_t size = 0;
+        for (char c : line.substr(0, tab)) {
+            if (c < '0' || c > '9') throw std::runtime_error("Invalid resource size in manifest");
+            size = size * 10 + (c - '0');
+        }
+        add_entry(tree, line.substr(tab + 1), index++, size);
+        if (eol == payload_view.npos) break;
+        pos = eol + 1;
     }
     auto* resources = wasmfs::wasmFS.addBackend(std::make_unique<ResourceBackend>(tree));
     if (wasmfs_create_directory("/wa2", 0555, reinterpret_cast<::backend_t>(resources)) != 0)

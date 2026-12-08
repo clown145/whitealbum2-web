@@ -16,8 +16,29 @@ export function installGameSession({
     setButtonLabel, onRetry, onReloadRequired, localDevelopment, startupProfile, cloudAuto
 }) {
     const byId = id => document.getElementById(id);
-    let liveWidgets, loadStartupBundles;
+    let liveWidgets, loadStartupBundles, compiledWasm, compiledWasmUrl;
     const controls = installStageControls(stage, canvas, getCopy, () => liveWidgets?.requestClose());
+
+    function precompileWasm(wasmFile) {
+        if (typeof wasmFile !== 'string' || !wasmFile) return Promise.resolve(null);
+        const url = new URL(wasmFile, import.meta.url).href;
+        if (compiledWasm && compiledWasmUrl === url) return compiledWasm;
+        compiledWasmUrl = url;
+        const job = (async () => {
+            const response = await fetch(url, { credentials: 'same-origin' });
+            if (!response.ok) throw new Error(`HTTP ${response.status} (${wasmFile})`);
+            const type = response.headers.get('content-type') || '';
+            if (typeof WebAssembly.compileStreaming === 'function' && /\bapplication\/wasm\b/i.test(type)) {
+                return await WebAssembly.compileStreaming(response);
+            }
+            return await WebAssembly.compile(await response.arrayBuffer());
+        })();
+        compiledWasm = job;
+        job.catch(() => {
+            if (compiledWasm === job) compiledWasm = undefined;
+        });
+        return job;
+    }
 
     function requireBrowser() {
         const copy = getCopy();
@@ -57,7 +78,7 @@ export function installGameSession({
     }
 
     return async function startSession(catalog, tag) {
-        let audio, widgets, prefetch, store, enteredFactory = false, gameError, sessionEnded = false;
+        let audio, widgets, prefetch, store, persistentCache, enteredFactory = false, gameError, sessionEnded = false;
         let releaseSaveLock;
         let wakeLock, wakeRequest = 0;
         const sessionEvents = new AbortController();
@@ -124,6 +145,7 @@ export function installGameSession({
             void updateWakeLock();
             prefetch?.dispose();
             store?.stopMediaReadAhead();
+            persistentCache?.dispose();
             const audioClosed = audio && audio.state !== 'closed' ? audio.close().catch(() => {}) : Promise.resolve();
             widgets?.dispose();
             liveWidgets = undefined;
@@ -166,6 +188,10 @@ export function installGameSession({
             const manifest = gameLanguageManifest(catalog, tag);
             const [createGame, output] = await prepareRuntime(audio, holdSaveLock);
             globalThis.wa2AudioStats = () => output.stats();
+            // Start streaming WASM fetch/compilation concurrently with startup
+            // bundle preparation whenever the real Emscripten runtime is loaded.
+            const wasmCompile = precompileWasm(createGame?.wa2WasmFile);
+            wasmCompile.catch(() => {});
             const files = manifest.files;
             let startupCache;
             if (startupProfile) {
@@ -185,7 +211,9 @@ export function installGameSession({
                     throw new Error(getCopy().openingError);
                 }
             }
-            store = new RemotePakStore(manifest, { startupCache, persistentCache: new OpfsRangeCache(),
+            const compiledModule = await wasmCompile;
+            persistentCache = new OpfsRangeCache();
+            store = new RemotePakStore(manifest, { startupCache, persistentCache,
                 maxRangeBytes: 8 * 1024 * 1024, movieReadAhead: true, audioReadAhead: true, archiveReadAhead: true });
             try {
                 const resolver = createPrefetchResolver(manifest, store.readAhead.bind(store), { language: tag });
@@ -231,6 +259,15 @@ export function installGameSession({
             enteredFactory = true;
             await createGame({
                 canvas, wa2Audio: output,
+                ...(compiledModule && {
+                    instantiateWasm(imports, receiveInstance) {
+                        WebAssembly.instantiate(compiledModule, imports).then(
+                            instance => receiveInstance(instance, compiledModule),
+                            error => finish(getCopy().runtimeError + ' ' + (error?.message || String(error)))
+                        );
+                        return {};
+                    },
+                }),
                 arguments: ['--language', tag],
                 wa2Widgets: {
                     ...widgets,
@@ -247,6 +284,10 @@ export function installGameSession({
                 wa2ReadRange(index, offset, length) {
                     if (!Number.isSafeInteger(index) || !files[index]) throw new Error(getCopy().unknownFile);
                     return store.read(files[index].path, Number(offset), Number(length));
+                },
+                wa2ReadBuffered(index, offset, length, maxBuffer) {
+                    if (!Number.isSafeInteger(index) || !files[index]) throw new Error(getCopy().unknownFile);
+                    return store.readBuffered(files[index].path, Number(offset), Number(length), Number(maxBuffer));
                 },
                 wa2HostEvent(event, detail) {
                     console.info('WA2 host', event, detail, JSON.stringify(store.stats()));

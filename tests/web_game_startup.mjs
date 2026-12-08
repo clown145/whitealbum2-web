@@ -24,7 +24,7 @@ try {
             page.on('pageerror', fail);
             page.on('response', response => {
                 const path = new URL(response.url()).pathname;
-                if (/^\/startup\/[0-9a-f]{64}\.bin$/.test(path)) {
+                if (/^\/startup\/[0-9a-f]{64}\.bin(?:\.gz)?$/.test(path)) {
                     if (response.status() !== 200) return fail(new Error('Unexpected startup bundle HTTP ' + response.status()));
                     ++bundles;
                     bundleBytes += Number(response.headers()['content-length']);

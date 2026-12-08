@@ -7,9 +7,9 @@ set(root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_executable(game-files-check main.cpp ../web_pak_fd.cpp "${root}/platform/web/game-files.cpp")
 target_compile_features(game-files-check PRIVATE cxx_std_20)
 target_include_directories(game-files-check PRIVATE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")
-target_compile_options(game-files-check PRIVATE -pthread -fexceptions)
+target_compile_options(game-files-check PRIVATE -pthread -msimd128 -fwasm-exceptions)
 set_source_files_properties("${root}/platform/web/game-files.cpp" PROPERTIES COMPILE_OPTIONS "-fno-rtti")
-target_link_options(game-files-check PRIVATE -pthread -fexceptions -sWASMFS=1 -sPROXY_TO_PTHREAD=1
+target_link_options(game-files-check PRIVATE -pthread -msimd128 -fwasm-exceptions -sWASMFS=1 -sPROXY_TO_PTHREAD=1
     -sPTHREAD_POOL_SIZE=4 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker)
 set_target_properties(game-files-check PROPERTIES SUFFIX ".mjs")
 configure_file("${root}/platform/web/remote-pak.mjs" remote-pak.mjs COPYONLY)

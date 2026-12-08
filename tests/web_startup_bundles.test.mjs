@@ -407,3 +407,77 @@ test('the packer is deterministic and a mismatched local range never replaces th
   assert.deepEqual(await readdir(out), [bin.sha256 + '.bin', 'index.json'].sort());
   assert.deepEqual(await readFile(join(out, 'index.json')), index);
 });
+
+test('compressible startup bundles are pre-gzipped deterministically, inflated via DecompressionStream and cached raw', async (t) => {
+  const { mkdtemp, readFile, readdir, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const dir = await mkdtemp(join(tmpdir(), 'wa2-startup-gz-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const raw = Buffer.alloc(64 * 1024);
+  for (let i = 0; i < raw.length; i++) raw[i] = (i & 31) + 65;
+  const assets = join(dir, 'assets'), out = join(dir, 'out');
+  const { mkdir } = await import('node:fs/promises');
+  await mkdir(assets);
+  await writeFile(join(assets, name), raw);
+  const rawHash = digest(raw);
+  const gzEntry = { path: name, size: raw.length, etag: '"gz-sample"', localSha256: rawHash };
+  const profilePath = join(dir, 'profile.json');
+  await writeFile(profilePath, JSON.stringify({
+    version: 1,
+    manifestRevision: rev,
+    assetRevision: objects,
+    files: [{ ...gzEntry, ranges: [[0, raw.length, rawHash]] }],
+  }));
+  const run = spawnSync('python3', [
+    'scripts/build_web_startup.py', '--resources', assets, '--output', out, '--profile', profilePath,
+  ], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const indexBytes = await readFile(join(out, 'index.json'));
+  const parsed = JSON.parse(indexBytes);
+  const [bundle] = parsed.bundles;
+  assert.equal(bundle.encoding, 'gzip');
+  assert.equal(bundle.sha256, rawHash);
+  assert.equal(bundle.size, raw.length);
+  assert.ok(bundle.wireSize < raw.length / 4);
+  const gzBytes = await readFile(join(out, rawHash + '.bin.gz'));
+  assert.equal(gzBytes.length, bundle.wireSize);
+  assert.deepEqual(await readdir(out), [rawHash + '.bin.gz', 'index.json'].sort());
+
+  const diskMap = new Map(), calls = [];
+  const disk = {
+    async match(key) { return diskMap.has(key) ? new Response(diskMap.get(key)) : undefined; },
+    async put(key, response) { diskMap.set(key, new Uint8Array(await response.arrayBuffer())); },
+    async delete(key) { return diskMap.delete(key); },
+  };
+  const load = createStartupBundleLoader({
+    profile: { manifestRevision: rev, assetRevision: objects, indexHash: digest(indexBytes) },
+    openCache: async () => disk,
+    fetcher: async (url) => {
+      calls.push(url);
+      const leaf = new URL(url).pathname.split('/').at(-1);
+      const body = leaf === 'index.json' ? indexBytes : leaf === rawHash + '.bin.gz' ? gzBytes : null;
+      return body ? new Response(body, { headers: { 'Content-Length': String(body.length) } }) : new Response(null, { status: 404 });
+    },
+  });
+  const gzManifest = { version: 1, files: [{ ...gzEntry, url: fileUrl(origin) }] };
+  const progress = [];
+  const cold = await load(gzManifest, { indexUrl: address, onProgress: (p) => progress.push(p) });
+  assert.equal(cold.status, 'ready');
+  assert.equal(calls.length, 2);
+  assert.equal(progress.at(-1).total, bundle.wireSize);
+  assert.equal(progress.at(-1).downloaded, bundle.wireSize);
+  assert.deepEqual(Buffer.from(cold.lookup(gzManifest.files[0], 0, raw.length).bytes), raw);
+  // Warm load hits Cache Storage raw bytes with zero extra downloads.
+  const warmProgress = [];
+  const warm = await createStartupBundleLoader({
+    profile: { manifestRevision: rev, assetRevision: objects, indexHash: digest(indexBytes) },
+    openCache: async () => disk,
+    fetcher: async () => { throw new Error('unexpected network call'); },
+  })(gzManifest, { indexUrl: address, onProgress: (p) => warmProgress.push(p) });
+  assert.equal(warm.status, 'ready');
+  assert.equal(warmProgress.at(-1).cached, bundle.wireSize);
+  assert.equal(warmProgress.at(-1).downloaded, 0);
+  assert.deepEqual(Buffer.from(warm.lookup(gzManifest.files[0], 0, raw.length).bytes), raw);
+});
