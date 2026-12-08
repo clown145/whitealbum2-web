@@ -120,40 +120,77 @@
     margin-inline: auto;
   }
 
+  /* The start control is a line of score: hairlines fading outwards, diamond
+     marks, and the label between them. The whole row is the hit target. */
   #start-game {
     position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: min(100%, 17.5rem);
-    min-height: 3.4rem;
-    padding: .8rem 2.4rem;
-    border: 1px solid var(--hairline-strong);
-    border-radius: 2px;
+    isolation: isolate;
+    display: grid;
+    justify-items: center;
+    gap: .55rem;
+    width: 100%;
+    min-height: 3.6rem;
+    padding: .7rem 0 .6rem;
+    overflow-x: clip;
+    border: 0;
     color: var(--snow-ink);
-    background: #0b132061;
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
-    font: 500 clamp(1.02rem, .6vw + .82rem, 1.24rem)/1.2 var(--font-editorial);
-    letter-spacing: .08em;
+    background: none;
     text-shadow: var(--text-lift);
   }
-  /* A second, fainter frame inside the first, like a printed title card. */
-  #start-game::before {
-    content: "";
+  .start-glow {
     position: absolute;
-    inset: 3px;
-    border: 1px solid #e6f1fa1f;
-    border-radius: 1px;
+    inset: -.4rem 18%;
+    z-index: -1;
+    background: radial-gradient(ellipse 50% 55% at 50% 45%, #cfe9ff2e, #cfe9ff0d 55%, transparent 75%);
+    opacity: 0;
     pointer-events: none;
   }
-  :root:is(:lang(zh), :lang(ja)) #start-game { letter-spacing: .34em; }
-  :root:is(:lang(zh), :lang(ja)) #start-label { margin-inline-end: -.34em; }
-  #start-game:enabled:hover, #start-game:enabled:active {
-    border-color: #fff;
-    background: #e6f1fa17;
-    box-shadow: 0 0 2.25rem #b9dcef2e;
+  .start-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(.8rem, 1.6vw, 1.35rem);
+    width: 100%;
   }
+  .start-row::before, .start-row::after {
+    content: "";
+    /* Lines take only the space the label leaves, so short labels never wrap. */
+    flex: 1 1 0;
+    max-width: 7.5rem;
+    min-width: 1rem;
+    height: 1px;
+  }
+  .start-row::before { background: linear-gradient(90deg, transparent, #eef6fcb8); transform-origin: right; }
+  .start-row::after { background: linear-gradient(270deg, transparent, #eef6fcb8); transform-origin: left; }
+  .start-mark {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border: 1px solid #eef6fce0;
+    transform: rotate(45deg);
+  }
+  #start-label {
+    flex: 0 1 auto;
+    text-wrap: balance;
+    font: 500 clamp(1.08rem, .55vw + .9rem, 1.32rem)/1.2 var(--font-editorial);
+    letter-spacing: .12em;
+    margin-inline-end: -.12em;
+  }
+  :root:is(:lang(zh), :lang(ja)) #start-label { letter-spacing: .42em; margin-inline-end: -.42em; }
+  .start-sub {
+    color: var(--faint-ink);
+    font: 500 .64rem/1 var(--font-ui);
+    letter-spacing: .5em;
+    margin-inline-end: -.5em;
+  }
+  /* The English caption only belongs to the ready state. */
+  #start-game:not([data-label=start]) .start-sub { visibility: hidden; }
+  #start-game:enabled:is(:hover, :focus-visible) .start-glow { opacity: 1; }
+  #start-game:enabled:is(:hover, :focus-visible) .start-row::before,
+  #start-game:enabled:is(:hover, :focus-visible) .start-row::after { transform: scaleX(1.3); }
+  #start-game:enabled:is(:hover, :focus-visible) .start-mark { background: #eef6fc; box-shadow: 0 0 .5rem #dff1ff; }
+  #start-game:enabled:is(:hover, :focus-visible) #start-label { color: #fff; text-shadow: var(--text-lift), 0 0 1rem #cfe9ff80; }
+  #start-game:focus-visible { outline-offset: -2px; }
   #start-game:disabled { opacity: .6; }
 
   .launch-options {
@@ -455,9 +492,12 @@
   @media (prefers-reduced-motion: no-preference) {
     .launch-hero { animation: title-arrival 1.2s cubic-bezier(.2,.7,.25,1) both; }
     .launch-controls, .launch-footer { animation: fade-arrival .9s .35s ease-out both; }
-    #start-game, .text-control, .text-control > span, #save-manager .frost-control, .transfer-card {
+    .text-control, .text-control > span, #save-manager .frost-control, .transfer-card {
       transition: color .2s ease, background-color .2s ease, border-color .2s ease, box-shadow .25s ease, text-decoration-color .2s ease;
     }
+    .start-glow { transition: opacity .35s ease; }
+    .start-row::before, .start-row::after { transition: transform .45s cubic-bezier(.2,.7,.25,1); }
+    .start-mark, #start-label { transition: background-color .25s ease, box-shadow .25s ease, color .25s ease, text-shadow .25s ease; }
     .language-chevron { transition: transform .17s ease-out; }
     #language-list:not([hidden]) {
       transform-origin: bottom right;
@@ -477,7 +517,6 @@
 
   @media (max-width: 35rem) {
     .launch-controls { width: 100%; }
-    #start-game { width: min(100%, 19rem); }
     .launch-footer { flex-direction: column; align-items: center; text-align: center; }
     #touch-menu-hint { text-align: center; }
     #language-list { inset-inline: auto 0; }

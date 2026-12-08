@@ -75,6 +75,7 @@ cloudAuto?.start();
 let buttonLabel = 'loading';
 function setButtonLabel(key) {
     buttonLabel = key;
+    startButton.dataset.label = key;
     byId('start-label').textContent = copy[key];
 }
 setButtonLabel('loading');
