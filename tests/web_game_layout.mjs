@@ -83,9 +83,13 @@ async function checkLauncherBounds(page, width, height) {
     assert.deepEqual(scene, pageBox);
     assert.equal(scene.width, width);
     assert(Math.abs(scene.height - height) < 1);
-    const chapter = await page.locator('.edition-name').boundingBox();
+    const title = await page.locator('#game-title').boundingBox();
     const controls = await page.locator('.launch-controls').boundingBox();
-    assert(chapter.y + chapter.height <= controls.y + 1, JSON.stringify({width,height,chapter,controls}));
+    const footer = await page.locator('.launch-footer').boundingBox();
+    // Wide short screens place the menu beside the title; elsewhere it sits below.
+    const beside = title.x + title.width <= controls.x + 1;
+    assert(beside || title.y + title.height <= controls.y + 1, JSON.stringify({width,height,title,controls}));
+    assert(controls.y + controls.height <= footer.y + 1, JSON.stringify({width,height,controls,footer}));
 }
 
 async function checkStartupProgress(page) {
@@ -140,7 +144,7 @@ async function checkStartupProgress(page) {
     await page.evaluate(() => { window.openingProgress(4 * 1048576); window.releaseOpening(); });
     await page.waitForFunction(() => window.fixture);
     assert(await progress.isHidden());
-    assert(await page.locator('.snowfall').evaluate(el => getComputedStyle(el).animationName === 'none'));
+    assert(!await page.locator('.snowfall').evaluate(el => el.hasAttribute('data-active')));
     assert(await page.evaluate(() => globalThis.crossOriginIsolated));
     await page.evaluate(() => window.fixture.onExit(1));
     assert(await page.locator('#stage').isHidden());
@@ -301,14 +305,7 @@ try {
     const screen = page.locator('#launch-screen');
     const palette = () => screen.evaluate(el =>
         [getComputedStyle(el).color, getComputedStyle(el.querySelector('form')).backgroundColor]);
-    const snowMoves = () => page.locator('.snowfall').evaluate(el => {
-        if (getComputedStyle(el).display === 'none') return false;
-        return [null,'::before','::after'].some(pseudo => {
-            const style = getComputedStyle(el, pseudo);
-            return style.animationName !== 'none' && parseFloat(style.animationDuration) > 0 &&
-                style.animationPlayState !== 'paused';
-        });
-    });
+    const snowMoves = () => page.locator('.snowfall').evaluate(el => el.hasAttribute('data-active'));
     await page.emulateMedia({colorScheme:'light', reducedMotion:'no-preference'});
     const light = await palette();
     assert(await snowMoves());
@@ -318,13 +315,11 @@ try {
     const pickerColors = () => list.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
     const pickerLight = await pickerColors();
     await page.emulateMedia({colorScheme:'dark', reducedMotion:'reduce'});
-    const dark = await palette();
-    assert.notEqual(light[0], dark[0]);
-    assert.notEqual(light[1], dark[1]);
-    assert(!await snowMoves());
-    const pickerDark = await pickerColors();
-    assert.notEqual(pickerLight[0], pickerDark[0]);
-    assert.notEqual(pickerLight[1], pickerDark[1]);
+    // The launcher keeps one night palette regardless of the system scheme.
+    assert.deepEqual(await palette(), light);
+    // The snow canvas reacts to the media query change event.
+    await page.waitForFunction(() => !document.querySelector('.snowfall').hasAttribute('data-active'));
+    assert.deepEqual(await pickerColors(), pickerLight);
     assert(await list.evaluate(el => [el,document.querySelector('#language'),document.querySelector('.language-chevron'),...el.children].every(node => {
         const style = getComputedStyle(node);
         const durations = value => value.split(',').map(s => parseFloat(s) * (s.trim().endsWith('ms') ? 1 : 1000));

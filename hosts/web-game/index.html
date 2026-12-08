@@ -3,9 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#e8f1f8">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101b2c">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b1320">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>WHITE ALBUM2 本篇</title>
@@ -23,57 +22,38 @@
           <div class="launch-layout">
             <div class="title-scene" aria-hidden="true">
               <img id="scene-art" @titleBackgroundSource@ width="1280" height="856" fetchpriority="high" alt="">
-              <div class="snowfall"></div>
-            </div>
-            <div class="launch-header flex justify-end">
-              <button id="manage-saves" class="frost-control" type="button" aria-haspopup="dialog" aria-controls="save-manager" disabled>
-                <svg class="wa2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M5 3.5h12l3.5 3.7V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5Z"/><path d="M7 20.5V14h10v6.5M8 3.5V9h7V3.5"/>
-                </svg>
-                <span data-text="manageSaves">存档管理</span>
-              </button>
+              <canvas class="snowfall"></canvas>
             </div>
             <div class="launch-hero">
               <h1 id="game-title" lang="en" aria-label="WHITE ALBUM2">
                 <span class="title-type">WHITE ALBUM<span>2</span></span>
                 <img id="title-art" @titleLogoSource@ width="752" height="448" alt="">
               </h1>
-              <p class="edition-name"><span data-text="edition">本篇</span></p>
             </div>
             <div class="launch-controls">
-              <div class="dock-meta">
-                <p id="host-version" data-version="@version@" hidden><span data-text="versionLabel">浏览器版</span> <span id="version-number"></span></p>
-                <p class="save-note">
-                  <svg class="wa2-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 14h16m-12 2.5h1"/>
-                  </svg>
-                  <span data-text="saved">进度保存在此浏览器</span>
-                </p>
-              </div>
-              <div class="language-control">
-                <label id="language-label" for="language" data-text="language">游戏语言</label>
-                <div class="language-picker">
-                  <button class="frost-control" type="button" id="language" role="combobox" aria-labelledby="language-label"
-                          aria-controls="language-list" aria-haspopup="listbox" aria-expanded="false" disabled>
-                    <svg class="wa2-icon language-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-                      <circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.6" ry="8.5"/><path d="M3.5 12h17"/>
-                    </svg>
-                    <span id="language-value">…</span>
-                    <svg class="wa2-icon language-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="m7 10 5 5 5-5"/>
-                    </svg>
-                  </button>
-                  <div id="language-list" role="listbox" aria-labelledby="language-label" hidden></div>
-                </div>
-              </div>
               <button type="submit" id="start-game" disabled>
                 <span id="start-label">正在加载…</span>
-                <svg class="wa2-icon play-symbol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M4 12h15m-6-6 6 6-6 6"/>
-                </svg>
               </button>
+              <div class="launch-options">
+                <button id="manage-saves" class="text-control" type="button" aria-haspopup="dialog" aria-controls="save-manager" disabled>
+                  <span data-text="manageSaves">存档管理</span>
+                </button>
+                <span class="option-divider" aria-hidden="true"></span>
+                <div class="language-control">
+                  <label id="language-label" for="language" data-text="language">游戏语言</label>
+                  <div class="language-picker">
+                    <button class="text-control" type="button" id="language" role="combobox" aria-labelledby="language-label"
+                            aria-controls="language-list" aria-haspopup="listbox" aria-expanded="false" disabled>
+                      <span id="language-value">…</span>
+                      <svg class="wa2-icon language-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m7 10 5 5 5-5"/>
+                      </svg>
+                    </button>
+                    <div id="language-list" role="listbox" aria-labelledby="language-label" hidden></div>
+                  </div>
+                </div>
+              </div>
               <div class="launcher-feedback">
-                <p id="touch-menu-hint" data-text="touch">轻点屏幕顶边或从顶边下滑打开菜单。双指轻点游戏画面相当于右键。</p>
                 <p id="launch-notice" role="status"></p>
                 <div id="startup-progress" hidden>
                   <div class="startup-caption">
@@ -86,6 +66,13 @@
                 </div>
               </div>
             </div>
+            <footer class="launch-footer">
+              <p class="launch-meta">
+                <span id="host-version" data-version="@version@" hidden><span data-text="versionLabel">浏览器版</span> <span id="version-number"></span></span>
+                <span class="save-note" data-text="saved">进度保存在此浏览器</span>
+              </p>
+              <p id="touch-menu-hint" data-text="touch">轻点屏幕顶边或从顶边下滑打开菜单。双指轻点游戏画面相当于右键。</p>
+            </footer>
           </div>
         </fieldset>
       </form>
@@ -226,6 +213,7 @@
       image.addEventListener('error', update, {once: true});
       if (image.complete) update();
     }
+    import('./launcher-snow.mjs').catch(() => { /* Decorative only. */ });
     try {
       await import('./game.mjs');
     } catch {
